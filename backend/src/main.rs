@@ -1,10 +1,9 @@
 use clap::Parser;
-use indicatif::{ProgressBar, ProgressStyle};
 use std::sync::Arc;
 
-use backend::aggregator::Aggregator;
+use backend::aggregator::{Aggregator, UpdateOptions};
 use backend::analyzer::Analyzer;
-use backend::api::{create_router, AppState};
+use backend::api::{AppState, create_router};
 use backend::db::Database;
 
 /// Tire Swap Weather Station Finder
@@ -12,9 +11,15 @@ use backend::db::Database;
 #[command(name = "backend")]
 #[command(about = "Find nearest weather stations and climate data for tire swap recommendations", long_about = None)]
 struct Args {
-    /// Update the database with latest weather station and climate data
+    /// Update the database with latest weather station and climate data.
+    /// By default only data that is new since the last run is downloaded.
     #[arg(long)]
     update_db: bool,
+
+    /// With --update-db, re-download every year in the analysis window instead of
+    /// fetching only data that is new since the last run
+    #[arg(long)]
+    full_refresh: bool,
 
     /// Latitude of the location to analyze
     #[arg(long)]
@@ -55,63 +60,17 @@ async fn main() {
         return;
     }
 
-    // Fetch and store stations using aggregator if --update-db flag is passed
+    // Fetch and store stations and climate data if --update-db is passed
     if args.update_db {
-        let aggregator = Arc::new(Aggregator::new(&db));
+        let aggregator = Aggregator::new(&db);
+        let options = UpdateOptions {
+            full_refresh: args.full_refresh,
+            ..UpdateOptions::default()
+        };
 
         println!("\nFetching stations from API...");
-        match aggregator.fetch_and_store_stations().await {
-            Ok(count) => {
-                println!("Successfully inserted {} stations into database", count);
-
-                // Fetch climate data for all stations
-                println!("\nFetching climate data for all stations...");
-                match db.get_all_stations() {
-                    Ok(stations) => {
-                        let pb = ProgressBar::new(stations.len() as u64);
-                        pb.set_style(
-                            ProgressStyle::default_bar()
-                                .template(
-                                    "[{elapsed_precise}] {bar:40.cyan/blue} {pos}/{len} {msg}",
-                                )
-                                .unwrap()
-                                .progress_chars("##-"),
-                        );
-
-                        // Process stations with controlled concurrency using buffered stream
-                        let concurrent_limit = 10;
-                        use futures::stream::{self, StreamExt};
-
-                        let agg = Arc::clone(&aggregator);
-                        let mut stream = stream::iter(stations)
-                            .map(|station| {
-                                let station_id = station.id;
-                                let station_name = station.name.clone();
-                                let agg = Arc::clone(&agg);
-                                async move {
-                                    let result = agg
-                                        .fetch_and_store_climate_data(station_id, &station_name)
-                                        .await;
-                                    (result, station_name)
-                                }
-                            })
-                            .buffer_unordered(concurrent_limit);
-
-                        // Process results as they complete
-                        while let Some((result, name)) = stream.next().await {
-                            if let Err(e) = result {
-                                pb.println(format!("  ✗ Error for {}: {}", name, e));
-                            }
-                            pb.inc(1);
-                        }
-
-                        pb.finish_with_message("Climate data collection complete!");
-                        println!();
-                    }
-                    Err(e) => eprintln!("Error retrieving stations: {}", e),
-                }
-            }
-            Err(e) => eprintln!("Error fetching/storing stations: {}", e),
+        if let Err(e) = aggregator.update(&options).await {
+            eprintln!("Error updating database: {}", e);
         }
     }
 
@@ -184,7 +143,10 @@ async fn run_server(db: Database, port: u16) {
 
     println!("🚀 Tire Swap API server running on http://{}", addr);
     println!("   Health check: http://{}/health", addr);
-    println!("   Optimal dates: http://{}/api/optimal-dates?latitude=<lat>&longitude=<lon>", addr);
+    println!(
+        "   Optimal dates: http://{}/api/optimal-dates?latitude=<lat>&longitude=<lon>",
+        addr
+    );
     println!();
 
     axum::serve(listener, app)
