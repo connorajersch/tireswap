@@ -18,6 +18,22 @@ pub struct Database {
     conn: Mutex<Connection>,
 }
 
+/// Computed tire swap dates for a single station and year
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct YearlyData {
+    pub station_id: i64,
+    pub year: i64,
+    pub switch_to_summer: Option<String>,
+    pub switch_to_winter: Option<String>,
+}
+
+/// Record that a station-year was successfully downloaded
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct YearFetch {
+    pub year: i64,
+    pub fetched_at: String,
+}
+
 pub struct Station {
     pub id: i64,
     pub name: String,
@@ -37,14 +53,18 @@ impl Database {
     /// * `Result<Self>` - Database instance or error
     pub fn new<P: AsRef<Path>>(db_path: P) -> Result<Self> {
         let conn = Connection::open(db_path)?;
-        Ok(Database { conn: Mutex::new(conn) })
+        Ok(Database {
+            conn: Mutex::new(conn),
+        })
     }
 
     /// Create a new in-memory database (useful for testing)
     #[allow(dead_code)]
     pub fn new_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
-        Ok(Database { conn: Mutex::new(conn) })
+        Ok(Database {
+            conn: Mutex::new(conn),
+        })
     }
 
     /// Initialize the database schema
@@ -72,6 +92,45 @@ impl Database {
                 switch_to_winter TEXT,
                 FOREIGN KEY (station_id) REFERENCES stations(id)
             )",
+            [],
+        )?;
+
+        // Per-year results computed from the downloaded daily observations. These are
+        // the source for the aggregate row in `data`, and let us re-fetch just one
+        // year instead of the whole analysis window.
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS yearly_data (
+                station_id INTEGER NOT NULL,
+                year INTEGER NOT NULL,
+                switch_to_summer TEXT,
+                switch_to_winter TEXT,
+                PRIMARY KEY (station_id, year),
+                FOREIGN KEY (station_id) REFERENCES stations(id)
+            )",
+            [],
+        )?;
+
+        // Which station-years have already been downloaded, and when.
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS year_fetches (
+                station_id INTEGER NOT NULL,
+                year INTEGER NOT NULL,
+                fetched_at TEXT NOT NULL,
+                PRIMARY KEY (station_id, year),
+                FOREIGN KEY (station_id) REFERENCES stations(id)
+            )",
+            [],
+        )?;
+
+        // Earlier versions inserted a fresh `data` row on every update run, so existing
+        // databases can hold duplicates. Collapse them before enforcing one row per
+        // station and year (needed for the upsert used by the update flow).
+        conn.execute(
+            "DELETE FROM data WHERE id NOT IN (SELECT MAX(id) FROM data GROUP BY station_id, year)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_data_station_year ON data(station_id, year)",
             [],
         )?;
 
@@ -128,14 +187,113 @@ impl Database {
         conn.execute(
             "INSERT INTO data (station_id, year, switch_to_summer, switch_to_winter)
              VALUES (?1, ?2, ?3, ?4)",
-            params![
-                station_id,
-                year,
-                switch_to_summer,
-                switch_to_winter
-            ],
+            params![station_id, year, switch_to_summer, switch_to_winter],
         )?;
         Ok(conn.last_insert_rowid())
+    }
+
+    /// Insert or replace the aggregate climate data for a station and year
+    ///
+    /// # Returns
+    /// * `Result<()>` - Ok if the row was inserted or updated
+    pub fn upsert_data(
+        &self,
+        station_id: i64,
+        year: i64,
+        switch_to_summer: Option<&str>,
+        switch_to_winter: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO data (station_id, year, switch_to_summer, switch_to_winter)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(station_id, year) DO UPDATE SET
+                switch_to_summer = excluded.switch_to_summer,
+                switch_to_winter = excluded.switch_to_winter",
+            params![station_id, year, switch_to_summer, switch_to_winter],
+        )?;
+        Ok(())
+    }
+
+    /// Insert or replace the computed climate summary for a station and year
+    pub fn upsert_yearly_data(
+        &self,
+        station_id: i64,
+        year: i64,
+        switch_to_summer: Option<&str>,
+        switch_to_winter: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO yearly_data (station_id, year, switch_to_summer, switch_to_winter)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(station_id, year) DO UPDATE SET
+                switch_to_summer = excluded.switch_to_summer,
+                switch_to_winter = excluded.switch_to_winter",
+            params![station_id, year, switch_to_summer, switch_to_winter],
+        )?;
+        Ok(())
+    }
+
+    /// Get per-year climate results for a station, newest year first
+    ///
+    /// # Arguments
+    /// * `station_id` - Station ID
+    /// * `since_year` - Only include years greater than or equal to this year
+    pub fn get_yearly_data(&self, station_id: i64, since_year: i64) -> Result<Vec<YearlyData>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT station_id, year, switch_to_summer, switch_to_winter
+             FROM yearly_data WHERE station_id = ?1 AND year >= ?2
+             ORDER BY year DESC",
+        )?;
+
+        let rows = stmt.query_map(params![station_id, since_year], |row| {
+            Ok(YearlyData {
+                station_id: row.get(0)?,
+                year: row.get(1)?,
+                switch_to_summer: row.get(2)?,
+                switch_to_winter: row.get(3)?,
+            })
+        })?;
+
+        let mut result = Vec::new();
+        for row in rows {
+            result.push(row?);
+        }
+        Ok(result)
+    }
+
+    /// Record that a station-year was downloaded
+    pub fn mark_year_fetched(&self, station_id: i64, year: i64, fetched_at: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO year_fetches (station_id, year, fetched_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(station_id, year) DO UPDATE SET fetched_at = excluded.fetched_at",
+            params![station_id, year, fetched_at],
+        )?;
+        Ok(())
+    }
+
+    /// Get the years already downloaded for a station
+    pub fn get_year_fetches(&self, station_id: i64) -> Result<Vec<YearFetch>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT year, fetched_at FROM year_fetches WHERE station_id = ?1 ORDER BY year",
+        )?;
+
+        let rows = stmt.query_map(params![station_id], |row| {
+            Ok(YearFetch {
+                year: row.get(0)?,
+                fetched_at: row.get(1)?,
+            })
+        })?;
+
+        let mut result = Vec::new();
+        for row in rows {
+            result.push(row?);
+        }
+        Ok(result)
     }
 
     /// Get a station by ID
@@ -148,8 +306,7 @@ impl Database {
     #[allow(dead_code)]
     pub fn get_station_by_id(&self, station_id: i64) -> Result<Option<(i64, String, f64, f64)>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn
-            .prepare("SELECT id, name, lon_x, lat_y FROM stations WHERE id = ?1")?;
+        let mut stmt = conn.prepare("SELECT id, name, lon_x, lat_y FROM stations WHERE id = ?1")?;
 
         let mut rows = stmt.query(params![station_id])?;
 
@@ -264,9 +421,8 @@ impl Database {
     #[allow(dead_code)]
     pub fn get_all_data(&self) -> Result<Vec<ClimateData>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, station_id, year, switch_to_summer, switch_to_winter FROM data",
-        )?;
+        let mut stmt = conn
+            .prepare("SELECT id, station_id, year, switch_to_summer, switch_to_winter FROM data")?;
 
         let data_entries = stmt.query_map([], |row| {
             Ok(ClimateData {
@@ -301,8 +457,7 @@ impl Database {
             params![station_id],
         )?;
         // Then delete the station
-        conn
-            .execute("DELETE FROM stations WHERE id = ?1", params![station_id])
+        conn.execute("DELETE FROM stations WHERE id = ?1", params![station_id])
     }
 
     /// Execute a custom query
@@ -341,8 +496,6 @@ impl Database {
         conn.execute("ROLLBACK", [])?;
         Ok(())
     }
-
-
 }
 
 #[cfg(test)]
@@ -388,12 +541,7 @@ mod tests {
         db.insert_station(4607, &"Test Station".to_string(), -79.4, 43.7, None, None)
             .unwrap();
         let data_id = db
-            .insert_data(
-                4607,
-                2023,
-                Some("2023-10-20"),
-                Some("2023-11-05"),
-            )
+            .insert_data(4607, 2023, Some("2023-10-20"), Some("2023-11-05"))
             .unwrap();
         assert!(data_id > 0);
 
@@ -431,8 +579,7 @@ mod tests {
 
         db.insert_station(4607, &"Test Station".to_string(), -79.4, 43.7, None, None)
             .unwrap();
-        db.insert_data(4607, 2023, None, None)
-            .unwrap();
+        db.insert_data(4607, 2023, None, None).unwrap();
 
         db.delete_station(4607).unwrap();
 
@@ -441,5 +588,149 @@ mod tests {
 
         let data = db.get_data_by_station(4607).unwrap();
         assert_eq!(data.len(), 0);
+    }
+
+    #[test]
+    fn test_upsert_data_replaces_same_station_year() {
+        let db = Database::new_in_memory().unwrap();
+        db.initialize_schema().unwrap();
+        db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None)
+            .unwrap();
+
+        db.upsert_data(1, 2026, Some("2023-04-10"), Some("2023-11-01"))
+            .unwrap();
+        db.upsert_data(1, 2026, Some("2023-04-12"), Some("2023-11-03"))
+            .unwrap();
+
+        let data = db.get_data_by_station(1).unwrap();
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0].switch_to_summer.as_deref(), Some("2023-04-12"));
+        assert_eq!(data[0].switch_to_winter.as_deref(), Some("2023-11-03"));
+    }
+
+    #[test]
+    fn test_yearly_data_upsert_and_filter_by_year() {
+        let db = Database::new_in_memory().unwrap();
+        db.initialize_schema().unwrap();
+        db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None)
+            .unwrap();
+
+        db.upsert_yearly_data(1, 2021, Some("2021-04-10"), Some("2021-11-01"))
+            .unwrap();
+        db.upsert_yearly_data(1, 2025, Some("2025-04-11"), None)
+            .unwrap();
+        // Re-fetching the same year replaces the row instead of appending.
+        db.upsert_yearly_data(1, 2025, Some("2025-04-12"), Some("2025-11-05"))
+            .unwrap();
+
+        let all = db.get_yearly_data(1, 2000).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].year, 2025);
+        assert_eq!(all[0].switch_to_summer.as_deref(), Some("2025-04-12"));
+        assert_eq!(all[0].switch_to_winter.as_deref(), Some("2025-11-05"));
+
+        let recent = db.get_yearly_data(1, 2022).unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].year, 2025);
+    }
+
+    #[test]
+    fn test_year_fetches_roundtrip_and_update() {
+        let db = Database::new_in_memory().unwrap();
+        db.initialize_schema().unwrap();
+        db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None)
+            .unwrap();
+
+        assert!(db.get_year_fetches(1).unwrap().is_empty());
+
+        db.mark_year_fetched(1, 2025, "2025-12-20").unwrap();
+        db.mark_year_fetched(1, 2026, "2026-12-17").unwrap();
+        db.mark_year_fetched(1, 2026, "2026-12-18").unwrap();
+
+        let fetches = db.get_year_fetches(1).unwrap();
+        assert_eq!(
+            fetches,
+            vec![
+                YearFetch {
+                    year: 2025,
+                    fetched_at: "2025-12-20".to_string()
+                },
+                YearFetch {
+                    year: 2026,
+                    fetched_at: "2026-12-18".to_string()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn test_initialize_schema_migrates_legacy_duplicate_data_rows() {
+        // Simulate a database created by an earlier version: old `data` layout and
+        // duplicate (station_id, year) rows from repeated --update-db runs.
+        let db = Database::new_in_memory().unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "CREATE TABLE data (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    station_id INTEGER NOT NULL,
+                    year INTEGER NOT NULL,
+                    first_sf TEXT,
+                    last_sf TEXT,
+                    switch_to_summer TEXT,
+                    switch_to_winter TEXT
+                )",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO data (station_id, year, switch_to_summer, switch_to_winter)
+                 VALUES (1, 2025, '2023-04-01', '2023-11-01'),
+                        (1, 2025, '2023-04-03', '2023-11-05'),
+                        (2, 2025, NULL, NULL)",
+                [],
+            )
+            .unwrap();
+        }
+
+        db.initialize_schema().unwrap();
+
+        let dupes: i64 = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM data WHERE station_id = 1 AND year = 2025",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dupes, 1);
+        let kept: String = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT switch_to_summer FROM data WHERE station_id = 1 AND year = 2025",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, "2023-04-03");
+
+        // The upsert now works on the migrated table.
+        db.upsert_data(1, 2025, Some("2023-04-04"), Some("2023-11-06"))
+            .unwrap();
+        let updated: String = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT switch_to_summer FROM data WHERE station_id = 1 AND year = 2025",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(updated, "2023-04-04");
     }
 }

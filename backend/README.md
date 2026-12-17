@@ -92,10 +92,32 @@ cargo run -- --update-db
 This command will:
 1. Fetch all active weather stations from Environment Canada
 2. Store station information (location, name, coordinates) in the database
-3. Retrieve climate data for each station (may take several minutes)
-4. Display progress bars showing the collection status
+3. Download daily climate observations for each station's six-year analysis window (current year plus the five prior years), one request per station-year
+4. Compute each year's tire swap dates and refresh the per-station recommendation
+5. Display progress bars showing the collection status
 
-**Note**: This process may take 5-15 minutes depending on your internet connection and the number of active stations.
+**Note**: The initial population downloads roughly 6,000 station-year files and may take a few minutes. It only needs to happen once.
+
+### Keeping the Database Up to Date
+
+Run the same command again to refresh the data:
+
+```bash
+cargo run -- --update-db
+```
+
+Subsequent updates only grab what is new:
+- Stations whose `DLY_LAST_DATE` has not moved since the last run are skipped without any download.
+- Only the current year is re-downloaded for stations that reported new observations. The ECCC endpoint returns a whole year per request, so a year is the smallest unit it can serve.
+- Downloaded years are stored in `yearly_data` and `year_fetches` records which station-years have been fetched, so older years are never requested again.
+- After January 1st, the previous year is downloaded once more for updated stations to pick up late-arriving observations, then treated as final.
+- The recommendation aggregates in `data` are recomputed from the stored per-year results.
+
+To ignore the fetch records and re-download every year in the analysis window (for example after a data source issue):
+
+```bash
+cargo run -- --update-db --full-refresh
+```
 
 ### CLI Mode: Get Tire Swap Recommendations
 
@@ -148,6 +170,7 @@ Options:
       --port <PORT>                  Port to run the API server on [default: 3000]
       --db-path <DB_PATH>            Database file path [default: tireswap.db]
       --update-db                    Update the database with latest weather station and climate data
+      --full-refresh                 With --update-db, re-download every year in the analysis window
       --latitude <LATITUDE>          Latitude of the location to analyze
       --longitude <LONGITUDE>        Longitude of the location to analyze
   -n, --num-stations <NUM_STATIONS>  Number of nearest stations to consider for analysis [default: 5]
@@ -159,7 +182,8 @@ Options:
 - **`--serve`**: Run the application as a REST API server
 - **`--port`**: Specify the port for the API server (default: 3000)
 - **`--db-path`**: Path to the SQLite database file (default: tireswap.db)
-- **`--update-db`**: Fetches and stores weather station and climate data. Run this once initially, or periodically to refresh data.
+- **`--update-db`**: Fetches and stores weather station and climate data. Run this once initially, then periodically to refresh data. Only data that is new since the last run is downloaded.
+- **`--full-refresh`**: Use with `--update-db` to ignore the recorded fetch state and download every year in the analysis window again.
 - **`--latitude`**: Latitude coordinate of your location (decimal degrees) - **Required** for CLI analysis
 - **`--longitude`**: Longitude coordinate of your location (decimal degrees, negative for western hemisphere) - **Required** for CLI analysis
 - **`-n, --num-stations`**: How many nearby stations to include in the analysis (more stations = broader regional average)
@@ -167,8 +191,10 @@ Options:
 ## Database
 
 The tool creates a SQLite database file named `tireswap.db` in the backend directory. This file contains:
-- **stations**: Weather station information (ID, name, coordinates, province)
-- **climate_data**: Historical climate metrics for each station
+- **stations**: Weather station information (ID, name, coordinates, last observation date)
+- **yearly_data**: Per-station, per-year tire swap dates computed from daily observations (the source for the aggregates)
+- **year_fetches**: Which station-years have already been downloaded, and when
+- **data**: Latest recommendation aggregate per station (six-year average)
 
 To reset the database, simply delete the file and run `--update-db` again:
 

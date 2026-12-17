@@ -2,87 +2,236 @@ use crate::db::Database;
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, Utc};
 use indicatif::{ProgressBar, ProgressStyle};
 use reqwest::Client;
+use std::collections::{BTreeMap, HashMap};
+
+pub const STATIONS_URL: &str =
+    "https://api.weather.gc.ca/collections/climate-stations/items?limit=99999";
+pub const CLIMATE_DATA_URL: &str = "https://climate.weather.gc.ca/climate_data/bulk_data_e.html";
+
+/// Analysis window: the current calendar year plus the five prior years.
+pub const WINDOW_YEARS: i64 = 6;
+
+/// Configuration for a database refresh run.
+#[derive(Debug, Clone)]
+pub struct UpdateOptions {
+    /// Ignore recorded fetch state and download every year in the window again.
+    pub full_refresh: bool,
+    /// Maximum number of stations fetched concurrently.
+    pub concurrency: usize,
+    /// Date used for the "active station" filter, the window and the current year.
+    pub today: NaiveDate,
+}
+
+impl Default for UpdateOptions {
+    fn default() -> Self {
+        Self {
+            full_refresh: false,
+            concurrency: 10,
+            today: Utc::now().date_naive(),
+        }
+    }
+}
+
+/// Counters describing what an update run did.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct UpdateStats {
+    pub stations_total: usize,
+    pub stations_inserted: usize,
+    pub stations_inactive: usize,
+    pub stations_insufficient: usize,
+    pub stations_refreshed: usize,
+    pub stations_skipped: usize,
+    pub years_fetched: usize,
+    pub years_without_data: usize,
+    pub years_failed: usize,
+    pub aggregates_updated: usize,
+}
 
 pub struct Aggregator<'a> {
     pub client: Client,
     pub db: &'a Database,
+    stations_url: String,
+    climate_data_url: String,
+}
+
+/// An active station returned by the latest station sync.
+#[derive(Debug, Clone)]
+struct ActiveStation {
+    id: i64,
+    name: String,
+    dly_first_date: Option<String>,
+    dly_last_date: Option<String>,
+    /// `dly_last_date` stored by the previous run, if the station was already known.
+    previous_dly_last_date: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct StationRefreshOutcome {
+    fetched: usize,
+    no_data: usize,
+    failed: usize,
 }
 
 impl<'a> Aggregator<'a> {
     pub fn new(db: &'a Database) -> Self {
-        let client = reqwest::Client::new();
-        Aggregator { client, db }
+        Self::with_urls(db, STATIONS_URL, CLIMATE_DATA_URL)
     }
 
-    /// Check if a station is still active (reported data within the last week)
-    fn is_station_active(dly_last_date: Option<&str>) -> bool {
-        let Some(date_str) = dly_last_date else {
-            return false; // No date means not active
-        };
-
-        // Parse the date string (format: "YYYY-MM-DD HH:MM:SS")
-        let parsed_date = NaiveDateTime::parse_from_str(date_str, "%Y-%m-%d %H:%M:%S")
-            .ok()
-            .or_else(|| {
-                // Try parsing without time component
-                chrono::NaiveDate::parse_from_str(date_str, "%Y-%m-%d")
-                    .ok()
-                    .map(|d| d.and_hms_opt(0, 0, 0).unwrap())
-            });
-
-        let Some(last_date) = parsed_date else {
-            return false; // Couldn't parse date
-        };
-
-        let now = Utc::now().naive_utc();
-        let one_week_ago = now - Duration::days(7);
-
-        last_date >= one_week_ago
+    /// Build an aggregator pointed at custom endpoints (used by tests).
+    pub fn with_urls(db: &'a Database, stations_url: &str, climate_data_url: &str) -> Self {
+        let client = Client::builder()
+            // The climate data endpoint redirects to an HTML search page for
+            // station/years that have no data. Do not follow that; treat it as "no data".
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("failed to build HTTP client");
+        Aggregator {
+            client,
+            db,
+            stations_url: stations_url.to_string(),
+            climate_data_url: climate_data_url.to_string(),
+        }
     }
 
-    /// Check if a station has at least 5 years of data
-    fn has_sufficient_data(dly_first_date: Option<&str>, dly_last_date: Option<&str>) -> bool {
-        let Some(first_str) = dly_first_date else {
-            return false;
-        };
-        let Some(last_str) = dly_last_date else {
-            return false;
-        };
-
-        // Parse both dates
-        let parse_date = |date_str: &str| -> Option<NaiveDateTime> {
-            NaiveDateTime::parse_from_str(date_str, "%Y-%m-%d %H:%M:%S")
-                .ok()
-                .or_else(|| {
-                    chrono::NaiveDate::parse_from_str(date_str, "%Y-%m-%d")
-                        .ok()
-                        .map(|d| d.and_hms_opt(0, 0, 0).unwrap())
-                })
-        };
-
-        let Some(first_date) = parse_date(first_str) else {
-            return false;
-        };
-        let Some(last_date) = parse_date(last_str) else {
-            return false;
-        };
-
-        // Check if the difference is at least 5 years (1825 days to account for leap years)
-        let five_years = Duration::days(1825);
-        (last_date - first_date) >= five_years
-    }
-
-    /// Fetch stations from the API and insert them directly into the database
-    /// Only includes stations that have reported data within the last week
+    /// Refresh the database incrementally.
     ///
-    /// # Returns
-    /// * `Result<usize, Box<dyn std::error::Error>>` - Number of stations inserted or error
-    pub async fn fetch_and_store_stations(&self) -> Result<usize, Box<dyn std::error::Error>> {
+    /// 1. Sync the station catalogue (one request).
+    /// 2. Download only the station-years that are missing or have newer observations:
+    ///    - a station whose `DLY_LAST_DATE` did not move is skipped entirely;
+    ///    - years already downloaded are not requested again;
+    ///    - the current year is re-downloaded when the station has new observations;
+    ///    - the previous year is re-downloaded once after January 1st if it was last
+    ///      fetched before the year ended, to pick up late-arriving observations.
+    /// 3. Recompute the per-station aggregate rows in `data` from the stored per-year
+    ///    results (`yearly_data`).
+    pub async fn update(
+        &self,
+        options: &UpdateOptions,
+    ) -> Result<UpdateStats, Box<dyn std::error::Error>> {
+        let mut stats = UpdateStats::default();
+        let active = self.refresh_stations(options.today, &mut stats).await?;
+        let active_ids: Vec<i64> = active.iter().map(|s| s.id).collect();
+        let current_year = options.today.year() as i64;
+
+        let mut plan: Vec<(ActiveStation, Vec<i64>)> = Vec::new();
+        for station in active {
+            let fetched_dates: HashMap<i64, NaiveDate> = self
+                .db
+                .get_year_fetches(station.id)?
+                .into_iter()
+                .filter_map(|f| {
+                    NaiveDate::parse_from_str(&f.fetched_at, "%Y-%m-%d")
+                        .ok()
+                        .map(|d| (f.year, d))
+                })
+                .collect();
+
+            let data_changed = station.previous_dly_last_date != station.dly_last_date;
+            let first_year = station
+                .dly_first_date
+                .as_deref()
+                .and_then(Self::year_from_date)
+                .unwrap_or(i64::MIN);
+
+            let years = plan_years(
+                first_year,
+                current_year,
+                data_changed,
+                &fetched_dates,
+                options.full_refresh,
+            );
+
+            if years.is_empty() {
+                stats.stations_skipped += 1;
+            } else {
+                plan.push((station, years));
+            }
+        }
+
+        let total_years: usize = plan.iter().map(|(_, years)| years.len()).sum();
+        println!(
+            "\nClimate data refresh: {} station(s) need data, {} already up to date ({} year download(s))",
+            plan.len(),
+            stats.stations_skipped,
+            total_years
+        );
+
+        if !plan.is_empty() {
+            let pb = ProgressBar::new(plan.len() as u64);
+            pb.set_style(
+                ProgressStyle::default_bar()
+                    .template("[{elapsed_precise}] {bar:40.cyan/blue} {pos}/{len} {msg}")
+                    .unwrap()
+                    .progress_chars("##-"),
+            );
+            pb.set_message("Refreshing climate data...");
+
+            use futures::stream::{self, StreamExt};
+            let concurrency = options.concurrency.max(1);
+            let mut stream = stream::iter(plan)
+                .map(|(station, years)| async move {
+                    let result = self
+                        .refresh_station(station.id, &years, options.today)
+                        .await;
+                    (result, station.name)
+                })
+                .buffer_unordered(concurrency);
+
+            while let Some((result, name)) = stream.next().await {
+                match result {
+                    Ok(outcome) => {
+                        stats.stations_refreshed += 1;
+                        stats.years_fetched += outcome.fetched;
+                        stats.years_without_data += outcome.no_data;
+                        stats.years_failed += outcome.failed;
+                    }
+                    Err(e) => eprintln!("\n  ✗ Error refreshing {}: {}", name, e),
+                }
+                pb.inc(1);
+            }
+            pb.finish_with_message("Climate data refresh complete");
+        }
+
+        stats.aggregates_updated = self.recompute_aggregates(&active_ids, current_year)?;
+
+        println!(
+            "Year downloads: {} fetched, {} without data, {} failed; {} station(s) skipped",
+            stats.years_fetched,
+            stats.years_without_data,
+            stats.years_failed,
+            stats.stations_skipped
+        );
+        println!(
+            "Recommendation aggregates updated for {} station(s)",
+            stats.aggregates_updated
+        );
+
+        Ok(stats)
+    }
+
+    /// Fetch the station catalogue and upsert all active stations.
+    ///
+    /// Only stations that reported data within the last week and have at least five
+    /// years of observations are kept. Returns those stations along with the
+    /// `DLY_LAST_DATE` they had in the database before this run.
+    async fn refresh_stations(
+        &self,
+        today: NaiveDate,
+        stats: &mut UpdateStats,
+    ) -> Result<Vec<ActiveStation>, Box<dyn std::error::Error>> {
+        let previous: HashMap<i64, String> = self
+            .db
+            .get_all_stations()?
+            .into_iter()
+            .filter_map(|s| s.dly_last_date.map(|d| (s.id, d)))
+            .collect();
+
         let response = self
             .client
-            .get("https://api.weather.gc.ca/collections/climate-stations/items?limit=99999")
+            .get(&self.stations_url)
             .send()
             .await?
+            .error_for_status()?
             .text()
             .await?;
 
@@ -101,10 +250,7 @@ impl<'a> Aggregator<'a> {
         );
         pb.set_message("Processing stations...");
 
-        let mut inserted_count = 0;
-        let mut filtered_count = 0;
-        let mut insufficient_data_count = 0;
-        let mut total_count = 0;
+        let mut active = Vec::new();
 
         for feature in features {
             let properties = &feature["properties"];
@@ -115,22 +261,22 @@ impl<'a> Aggregator<'a> {
                 properties["LONGITUDE"].as_i64(),
                 properties["LATITUDE"].as_i64(),
             ) {
-                total_count += 1;
+                stats.stations_total += 1;
                 let lon_x = lon as f64 / 10000000.0;
                 let lat_y = lat as f64 / 10000000.0;
                 let dly_first_date = properties["DLY_FIRST_DATE"].as_str();
                 let dly_last_date = properties["DLY_LAST_DATE"].as_str();
 
                 // Filter out inactive stations
-                if !Self::is_station_active(dly_last_date) {
-                    filtered_count += 1;
+                if !Self::is_station_active(dly_last_date, today) {
+                    stats.stations_inactive += 1;
                     pb.inc(1);
                     continue;
                 }
 
                 // Filter out stations with less than 5 years of data
                 if !Self::has_sufficient_data(dly_first_date, dly_last_date) {
-                    insufficient_data_count += 1;
+                    stats.stations_insufficient += 1;
                     pb.inc(1);
                     continue;
                 }
@@ -143,7 +289,16 @@ impl<'a> Aggregator<'a> {
                     dly_first_date,
                     dly_last_date,
                 ) {
-                    Ok(_) => inserted_count += 1,
+                    Ok(_) => {
+                        stats.stations_inserted += 1;
+                        active.push(ActiveStation {
+                            id,
+                            name: name.to_string(),
+                            dly_first_date: dly_first_date.map(str::to_string),
+                            dly_last_date: dly_last_date.map(str::to_string),
+                            previous_dly_last_date: previous.get(&id).cloned(),
+                        });
+                    }
                     Err(e) => eprintln!("Error inserting station ID {}: {}", id, e),
                 }
             }
@@ -151,212 +306,548 @@ impl<'a> Aggregator<'a> {
         }
 
         pb.finish_with_message("Station processing complete");
-        println!("\nTotal stations processed: {}", total_count);
-        println!("Active stations (inserted): {}", inserted_count);
-        println!("Inactive stations (filtered out): {}", filtered_count);
-        println!("Insufficient data (<5 years): {}", insufficient_data_count);
+        println!("\nTotal stations processed: {}", stats.stations_total);
+        println!("Active stations (inserted): {}", stats.stations_inserted);
+        println!(
+            "Inactive stations (filtered out): {}",
+            stats.stations_inactive
+        );
+        println!(
+            "Insufficient data (<5 years): {}",
+            stats.stations_insufficient
+        );
 
-        Ok(inserted_count)
+        Ok(active)
     }
 
-    /// Fetch daily weather data for a station and calculate climate metrics
-    ///
-    /// # Arguments
-    /// * `station_id` - The station ID
-    /// * `station_name` - The station name
-    ///
-    /// # Returns
-    /// * `Result<(), Box<dyn std::error::Error>>` - Ok if successful
-    pub async fn fetch_and_store_climate_data(
+    /// Download the requested years for one station, store the per-year results and
+    /// record the successful fetches.
+    async fn refresh_station(
         &self,
         station_id: i64,
-        _station_name: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        // Get last 5 years of data
-        let end_date = Utc::now().naive_utc().date();
-        let start_year = end_date.year() - 5;
-        let end_year = end_date.year();
+        years: &[i64],
+        today: NaiveDate,
+    ) -> Result<StationRefreshOutcome, Box<dyn std::error::Error>> {
+        let mut outcome = StationRefreshOutcome::default();
+        let fetched_at = today.format("%Y-%m-%d").to_string();
 
-        // Build list of all (year, month) pairs to fetch
-        let mut months_to_fetch = Vec::new();
-        for year in start_year..=end_year {
-            for month in 1..=12 {
-                // Skip future months
-                if year == end_year && month > end_date.month() as i32 {
-                    break;
+        for &year in years {
+            match self.fetch_year_data(station_id, year).await {
+                Ok(Some(records)) => {
+                    let (summer, winter) = compute_switch_dates(&records);
+                    self.db.upsert_yearly_data(
+                        station_id,
+                        year,
+                        summer.map(|d| d.format("%Y-%m-%d").to_string()).as_deref(),
+                        winter.map(|d| d.format("%Y-%m-%d").to_string()).as_deref(),
+                    )?;
+                    self.db.mark_year_fetched(station_id, year, &fetched_at)?;
+                    outcome.fetched += 1;
                 }
-                months_to_fetch.push((year, month));
-            }
-        }
-
-        // Fetch all months concurrently
-        let mut tasks = Vec::new();
-        for (year, month) in months_to_fetch {
-            let client = self.client.clone();
-            let station_id_str = station_id.to_string();
-            let year_str = year.to_string();
-            let month_str = month.to_string();
-
-            let task = tokio::spawn(async move {
-                let query = [
-                    ("format", "csv"),
-                    ("stationID", station_id_str.as_str()),
-                    ("Year", year_str.as_str()),
-                    ("Month", month_str.as_str()),
-                    ("Day", "1"),
-                    ("timeframe", "2"), // Daily data
-                    ("submit", "Download Data"),
-                ];
-
-                let response = match client
-                    .get("https://climate.weather.gc.ca/climate_data/bulk_data_e.html")
-                    .query(&query)
-                    .send()
-                    .await
-                {
-                    Ok(r) => match r.text().await {
-                        Ok(text) => text,
-                        Err(_) => return Vec::new(),
-                    },
-                    Err(_) => return Vec::new(),
-                };
-
-                let mut records = Vec::new();
-                let mut rdr = csv::Reader::from_reader(response.as_bytes());
-                for result in rdr.records() {
-                    if let Ok(record) = result {
-                        // Extract fields: Date is field 4, Mean Temp is field 13
-                        if let Some(date_str) = record.get(4) {
-                            if let Ok(date) = NaiveDate::parse_from_str(date_str, "%Y-%m-%d") {
-                                let mean_temp = record.get(13).and_then(|s| {
-                                    if s.is_empty() || s == "M" {
-                                        None
-                                    } else {
-                                        s.parse::<f64>().ok()
-                                    }
-                                });
-
-                                records.push(DailyRecord {
-                                    date,
-                                    mean_temp,
-                                });
-                            }
-                        }
-                    }
+                Ok(None) => {
+                    // No observations for this station-year. Keep any values computed
+                    // earlier and remember the attempt so older years are not retried.
+                    self.db.mark_year_fetched(station_id, year, &fetched_at)?;
+                    outcome.no_data += 1;
                 }
-                records
-            });
-            tasks.push(task);
-        }
-
-        // Wait for all tasks to complete and collect results
-        let mut all_records: Vec<DailyRecord> = Vec::new();
-        for task in tasks {
-            if let Ok(records) = task.await {
-                all_records.extend(records);
-            }
-        }
-
-        if all_records.is_empty() {
-            return Ok(());
-        }
-
-        // Group data by year
-        let mut yearly_data: std::collections::HashMap<i32, Vec<&DailyRecord>> =
-            std::collections::HashMap::new();
-        for record in &all_records {
-            yearly_data
-                .entry(record.date.year())
-                .or_insert_with(Vec::new)
-                .push(record);
-        }
-
-        // Calculate metrics for each year
-        let mut switch_to_summer_days = Vec::new();
-        let mut switch_to_winter_days = Vec::new();
-
-        for (_year, records) in yearly_data.iter_mut() {
-            records.sort_by_key(|r| r.date);
-
-            // Find the day to switch from winter to summer tires:
-            // The day after the last time the mean daily temperature was below 7°C (in spring)
-            // We look for the last occurrence of temp < 7 before we get sustained warmth
-            let mut last_below_7_in_spring = None;
-            for (i, record) in records.iter().enumerate() {
-                if let Some(temp) = record.mean_temp {
-                    if temp < 7.0 {
-                        // Check if this is in the first half of the year (spring transition)
-                        if record.date.ordinal() <= 180 {
-                            last_below_7_in_spring = Some(i);
-                        }
-                    }
-                }
-            }
-            if let Some(idx) = last_below_7_in_spring {
-                // The switch day is the day after the last below-7 day
-                if idx + 1 < records.len() {
-                    switch_to_summer_days.push(records[idx + 1].date.ordinal() as i32);
-                }
-            }
-
-            // Find the day to switch from summer to winter tires:
-            // The FIRST day in fall where temp > 7°C and the following day was < 7°C
-            // Start looking from July onwards (day 182) to avoid catching spring transitions
-            for i in 0..records.len().saturating_sub(1) {
-                if let Some(day_of_year) = records.get(i).map(|r| r.date.ordinal()) {
-                    // Only look at dates from July onwards (after day 182)
-                    if day_of_year >= 182 {
-                        if let (Some(temp_today), Some(temp_tomorrow)) =
-                            (records[i].mean_temp, records[i + 1].mean_temp)
-                        {
-                            if temp_today > 7.0 && temp_tomorrow < 7.0 {
-                                // This is the first fall transition from above to below 7°C
-                                // The switch day is this day (the last day above 7°C before cold)
-                                switch_to_winter_days.push(records[i].date.ordinal() as i32);
-                                break;
-                            }
-                        }
-                    }
+                Err(e) => {
+                    eprintln!("\n  ✗ Station {} year {}: {}", station_id, year, e);
+                    outcome.failed += 1;
                 }
             }
         }
 
-        // Calculate averages
-        let avg_switch_to_summer = average_day_of_year(&switch_to_summer_days);
-        let avg_switch_to_winter = average_day_of_year(&switch_to_winter_days);
+        Ok(outcome)
+    }
 
-        // Store in database (using current year as reference)
-        let current_year = Utc::now().year() as i64;
-        self.db.insert_data(
-            station_id,
-            current_year,
-            avg_switch_to_summer.as_deref(),
-            avg_switch_to_winter.as_deref(),
-        )?;
+    /// Download one station-year of daily observations.
+    ///
+    /// The ECCC bulk endpoint requires `Month` and `Day=1` but ignores their values for
+    /// daily data: it returns a single CSV covering the whole year (with empty
+    /// temperatures for days not yet reported).
+    /// Returns `Ok(None)` when the endpoint says there is no data for that station-year.
+    async fn fetch_year_data(
+        &self,
+        station_id: i64,
+        year: i64,
+    ) -> Result<Option<Vec<DailyRecord>>, Box<dyn std::error::Error + Send + Sync>> {
+        let station_id_str = station_id.to_string();
+        let year_str = year.to_string();
+        let response = self
+            .client
+            .get(&self.climate_data_url)
+            .query(&[
+                ("format", "csv"),
+                ("stationID", station_id_str.as_str()),
+                ("Year", year_str.as_str()),
+                // Month is required but ignored: any value returns the whole year.
+                ("Month", "1"),
+                ("Day", "1"),
+                ("timeframe", "2"), // daily observations
+                ("submit", "Download Data"),
+            ])
+            .send()
+            .await
+            .map_err(|e| format!("request failed: {}", e))?;
 
-        Ok(())
+        let status = response.status();
+        if status.is_redirection() {
+            // ECCC redirects to its search page when a station-year has no data.
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(format!("unexpected status {}", status).into());
+        }
+
+        let body = response
+            .text()
+            .await
+            .map_err(|e| format!("failed to read response: {}", e))?;
+        let records = parse_daily_csv(&body)?;
+        if records.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(records))
+        }
+    }
+
+    /// Recompute the aggregate recommendation row in `data` for each active station
+    /// from its stored per-year results.
+    fn recompute_aggregates(
+        &self,
+        active_ids: &[i64],
+        current_year: i64,
+    ) -> Result<usize, Box<dyn std::error::Error>> {
+        let since_year = current_year - (WINDOW_YEARS - 1);
+        let mut updated = 0;
+
+        for &station_id in active_ids {
+            let yearly = self.db.get_yearly_data(station_id, since_year)?;
+            if yearly.is_empty() {
+                continue;
+            }
+
+            let summer_dates: Vec<String> = yearly
+                .iter()
+                .filter_map(|y| y.switch_to_summer.clone())
+                .collect();
+            let winter_dates: Vec<String> = yearly
+                .iter()
+                .filter_map(|y| y.switch_to_winter.clone())
+                .collect();
+
+            let summer = average_dates(&summer_dates);
+            let winter = average_dates(&winter_dates);
+            self.db.upsert_data(
+                station_id,
+                current_year,
+                summer.as_deref(),
+                winter.as_deref(),
+            )?;
+            updated += 1;
+        }
+
+        Ok(updated)
+    }
+
+    fn parse_dly_date(date_str: &str) -> Option<NaiveDateTime> {
+        NaiveDateTime::parse_from_str(date_str, "%Y-%m-%d %H:%M:%S")
+            .ok()
+            .or_else(|| {
+                // Try parsing without time component
+                NaiveDate::parse_from_str(date_str, "%Y-%m-%d")
+                    .ok()
+                    .and_then(|d| d.and_hms_opt(0, 0, 0))
+            })
+    }
+
+    fn year_from_date(date_str: &str) -> Option<i64> {
+        date_str.get(..4)?.parse::<i64>().ok()
+    }
+
+    /// Check if a station is still active (reported data within the last week)
+    fn is_station_active(dly_last_date: Option<&str>, today: NaiveDate) -> bool {
+        let Some(date_str) = dly_last_date else {
+            return false; // No date means not active
+        };
+        let Some(last_date) = Self::parse_dly_date(date_str) else {
+            return false; // Couldn't parse date
+        };
+
+        let cutoff = (today - Duration::days(7))
+            .and_hms_opt(0, 0, 0)
+            .expect("valid midnight");
+        last_date >= cutoff
+    }
+
+    /// Check if a station has at least 5 years of data
+    fn has_sufficient_data(dly_first_date: Option<&str>, dly_last_date: Option<&str>) -> bool {
+        let Some(first_str) = dly_first_date else {
+            return false;
+        };
+        let Some(last_str) = dly_last_date else {
+            return false;
+        };
+
+        let Some(first_date) = Self::parse_dly_date(first_str) else {
+            return false;
+        };
+        let Some(last_date) = Self::parse_dly_date(last_str) else {
+            return false;
+        };
+
+        // Check if the difference is at least 5 years (1825 days to account for leap years)
+        let five_years = Duration::days(1825);
+        (last_date - first_date) >= five_years
     }
 }
 
-/// Helper struct for daily weather records
+/// Work out which years in the analysis window still need downloading.
+///
+/// * years without a recorded fetch (new stations, the new year) are fetched;
+/// * the current year is fetched again when the station's `DLY_LAST_DATE` moved,
+///   because more days of the same year have arrived;
+/// * the previous year is fetched once more after January 1st when it was last fetched
+///   before the year ended, to pick up late-arriving observations;
+/// * `full_refresh` ignores all of the above and re-downloads the whole window.
+fn plan_years(
+    first_year: i64,
+    current_year: i64,
+    data_changed: bool,
+    fetched_on: &HashMap<i64, NaiveDate>,
+    full_refresh: bool,
+) -> Vec<i64> {
+    let window_start = (current_year - (WINDOW_YEARS - 1)).max(first_year);
+    let finalized_before = NaiveDate::from_yo_opt(current_year as i32, 1).expect("valid date");
+
+    (window_start..=current_year)
+        .filter(|year| {
+            if full_refresh {
+                return true;
+            }
+            match fetched_on.get(year) {
+                None => true,
+                Some(fetched) => {
+                    if *year == current_year {
+                        data_changed
+                    } else if *year == current_year - 1 {
+                        *fetched < finalized_before
+                    } else {
+                        false
+                    }
+                }
+            }
+        })
+        .collect()
+}
+
+/// A single day of observations.
+#[derive(Debug, Clone, PartialEq)]
 struct DailyRecord {
     date: NaiveDate,
     mean_temp: Option<f64>,
 }
 
-/// Calculate average day of year and convert to date string
-fn average_day_of_year(days: &[i32]) -> Option<String> {
+/// Parse an ECCC daily-data CSV export into sorted daily records.
+fn parse_daily_csv(
+    body: &str,
+) -> Result<Vec<DailyRecord>, Box<dyn std::error::Error + Send + Sync>> {
+    let trimmed = body.trim_start_matches('\u{feff}').trim_start();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    if trimmed.starts_with('<') {
+        return Err("received HTML instead of CSV".into());
+    }
+
+    let mut reader = csv::Reader::from_reader(body.as_bytes());
+    let headers = reader
+        .headers()
+        .map_err(|e| format!("invalid CSV header: {}", e))?;
+    let date_idx = headers
+        .iter()
+        .position(|h| h.trim_start_matches('\u{feff}') == "Date/Time")
+        .ok_or("CSV is missing the Date/Time column")?;
+    let temp_idx = headers
+        .iter()
+        .position(|h| h == "Mean Temp (°C)")
+        .ok_or("CSV is missing the Mean Temp (°C) column")?;
+
+    let mut by_date: BTreeMap<NaiveDate, Option<f64>> = BTreeMap::new();
+    for record in reader.records() {
+        let record = record.map_err(|e| format!("invalid CSV row: {}", e))?;
+        let Some(date_str) = record.get(date_idx) else {
+            continue;
+        };
+        let Ok(date) = NaiveDate::parse_from_str(date_str.trim(), "%Y-%m-%d") else {
+            continue;
+        };
+        let mean_temp = record.get(temp_idx).and_then(|s| {
+            let s = s.trim();
+            if s.is_empty() || s == "M" {
+                None
+            } else {
+                s.parse::<f64>().ok()
+            }
+        });
+        by_date.insert(date, mean_temp);
+    }
+
+    Ok(by_date
+        .into_iter()
+        .map(|(date, mean_temp)| DailyRecord { date, mean_temp })
+        .collect())
+}
+
+/// Compute one year's tire swap dates from that year's daily observations.
+///
+/// * Summer: the day after the last day in the first half of the year with a mean
+///   temperature below 7°C.
+/// * Winter: the first day from July onwards where the mean temperature is above 7°C
+///   and the following day's is below 7°C.
+fn compute_switch_dates(records: &[DailyRecord]) -> (Option<NaiveDate>, Option<NaiveDate>) {
+    let mut sorted: Vec<&DailyRecord> = records.iter().collect();
+    sorted.sort_by_key(|r| r.date);
+
+    // Summer: the day after the last below-7 day in spring.
+    let mut last_below_7_in_spring = None;
+    for (i, record) in sorted.iter().enumerate() {
+        if let Some(temp) = record.mean_temp
+            && temp < 7.0
+            && record.date.ordinal() <= 180
+        {
+            last_below_7_in_spring = Some(i);
+        }
+    }
+    let switch_to_summer = last_below_7_in_spring.and_then(|idx| {
+        let next = sorted.get(idx + 1)?;
+        // Only a real transition when a later day in the year has been observed. A
+        // partial year that still ends in winter has blank days after the latest
+        // observation and must not produce a "switch to summer" for the next day.
+        let has_later_observation = sorted[idx + 1..]
+            .iter()
+            .any(|record| record.mean_temp.is_some());
+        has_later_observation.then_some(next.date)
+    });
+
+    // Winter: the first fall transition from above 7°C to below 7°C.
+    let mut switch_to_winter = None;
+    for i in 0..sorted.len().saturating_sub(1) {
+        if sorted[i].date.ordinal() >= 182
+            && let (Some(temp_today), Some(temp_tomorrow)) =
+                (sorted[i].mean_temp, sorted[i + 1].mean_temp)
+            && temp_today > 7.0
+            && temp_tomorrow < 7.0
+        {
+            switch_to_winter = Some(sorted[i].date);
+            break;
+        }
+    }
+
+    (switch_to_summer, switch_to_winter)
+}
+
+/// Average a set of "YYYY-MM-DD" dates by day of year and render the result on a 2023
+/// base date, which is the format the `data` table has always used.
+fn average_dates(dates: &[String]) -> Option<String> {
+    let days: Vec<u32> = dates
+        .iter()
+        .filter_map(|d| {
+            NaiveDate::parse_from_str(d, "%Y-%m-%d")
+                .ok()
+                .map(|d| d.ordinal())
+        })
+        .collect();
+
     if days.is_empty() {
         return None;
     }
 
-    let sum: i32 = days.iter().sum();
-    let avg_day = sum / days.len() as i32;
+    let sum: u32 = days.iter().sum();
+    let avg_day = sum / days.len() as u32;
 
     // Convert day of year to date (using a non-leap year for simplicity)
-    if let Some(date) = NaiveDate::from_yo_opt(2023, avg_day as u32) {
-        Some(date.format("%Y-%m-%d").to_string())
-    } else {
-        None
+    NaiveDate::from_yo_opt(2023, avg_day).map(|date| date.format("%Y-%m-%d").to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    }
+
+    fn rec(y: i32, m: u32, day: u32, temp: Option<f64>) -> DailyRecord {
+        DailyRecord {
+            date: d(y, m, day),
+            mean_temp: temp,
+        }
+    }
+
+    #[test]
+    fn test_compute_switch_dates_uses_last_spring_dip_and_first_fall_transition() {
+        let records = vec![
+            rec(2025, 1, 15, Some(-10.0)),
+            rec(2025, 4, 20, Some(4.0)),
+            rec(2025, 4, 21, Some(12.0)),
+            rec(2025, 5, 5, Some(6.0)), // last below-7 day in spring
+            rec(2025, 5, 6, Some(9.0)), // -> switch to summer
+            rec(2025, 9, 20, Some(8.0)),
+            rec(2025, 9, 21, Some(6.0)), // first fall transition -> switch to winter
+            rec(2025, 10, 10, Some(8.0)),
+            rec(2025, 10, 11, Some(5.0)), // later transition, ignored
+        ];
+
+        let (summer, winter) = compute_switch_dates(&records);
+        assert_eq!(summer, Some(d(2025, 5, 6)));
+        assert_eq!(winter, Some(d(2025, 9, 20)));
+    }
+
+    #[test]
+    fn test_compute_switch_dates_handles_missing_temps_and_partial_year() {
+        // Winter still ongoing: the last below-7 day is the final record, so there is
+        // no "day after" to switch on yet.
+        let records = vec![rec(2026, 1, 1, Some(-5.0)), rec(2026, 1, 2, Some(-6.0))];
+        assert_eq!(compute_switch_dates(&records), (None, None));
+
+        // Partial year whose CSV has blank temperatures after the latest observation.
+        let records = vec![
+            rec(2026, 1, 1, Some(-5.0)),
+            rec(2026, 1, 2, Some(-6.0)),
+            rec(2026, 1, 3, None),
+            rec(2026, 1, 4, None),
+        ];
+        let (summer, winter) = compute_switch_dates(&records);
+        assert_eq!(summer, None);
+        assert_eq!(winter, None);
+
+        // Spring done, fall not started yet.
+        let records = vec![
+            rec(2026, 4, 30, Some(5.0)),
+            rec(2026, 5, 1, Some(11.0)),
+            rec(2026, 7, 15, Some(22.0)),
+            rec(2026, 7, 16, None),
+        ];
+        let (summer, winter) = compute_switch_dates(&records);
+        assert_eq!(summer, Some(d(2026, 5, 1)));
+        assert_eq!(winter, None);
+    }
+
+    #[test]
+    fn test_plan_years_first_run_downloads_whole_window() {
+        let years = plan_years(2015, 2026, true, &HashMap::new(), false);
+        assert_eq!(years, vec![2021, 2022, 2023, 2024, 2025, 2026]);
+    }
+
+    #[test]
+    fn test_plan_years_clips_window_to_station_history() {
+        let years = plan_years(2023, 2026, true, &HashMap::new(), false);
+        assert_eq!(years, vec![2023, 2024, 2025, 2026]);
+    }
+
+    #[test]
+    fn test_plan_years_unchanged_station_is_skipped() {
+        let fetched: HashMap<i64, NaiveDate> =
+            (2021..=2026).map(|year| (year, d(2026, 12, 17))).collect();
+        let years = plan_years(2015, 2026, false, &fetched, false);
+        assert!(years.is_empty());
+    }
+
+    #[test]
+    fn test_plan_years_changed_station_only_refetches_current_year() {
+        let fetched: HashMap<i64, NaiveDate> =
+            (2021..=2026).map(|year| (year, d(2026, 12, 17))).collect();
+        let years = plan_years(2015, 2026, true, &fetched, false);
+        assert_eq!(years, vec![2026]);
+    }
+
+    #[test]
+    fn test_plan_years_refetches_previous_year_fetched_before_year_end() {
+        let mut fetched: HashMap<i64, NaiveDate> =
+            (2021..=2025).map(|year| (year, d(2026, 12, 17))).collect();
+        // 2025 was last fetched while it was still the current year.
+        fetched.insert(2025, d(2025, 12, 20));
+        fetched.insert(2026, d(2026, 12, 17));
+
+        // In January 2027, 2026 is the previous year and was last fetched before Jan 1,
+        // so it is finalized together with the missing 2027.
+        let years = plan_years(2015, 2027, true, &fetched, false);
+        assert_eq!(years, vec![2026, 2027]);
+    }
+
+    #[test]
+    fn test_plan_years_previous_year_not_refetched_after_finalization() {
+        let mut fetched: HashMap<i64, NaiveDate> =
+            (2021..=2027).map(|year| (year, d(2026, 12, 17))).collect();
+        // 2026 was last fetched on 2027-01-05, after the year ended: no second fetch.
+        fetched.insert(2026, d(2027, 1, 5));
+
+        assert_eq!(plan_years(2015, 2027, true, &fetched, false), vec![2027]);
+        assert!(plan_years(2015, 2027, false, &fetched, false).is_empty());
+    }
+
+    #[test]
+    fn test_plan_years_full_refresh_ignores_fetch_state() {
+        let fetched: HashMap<i64, NaiveDate> =
+            (2021..=2026).map(|year| (year, d(2026, 12, 17))).collect();
+        let years = plan_years(2015, 2026, false, &fetched, true);
+        assert_eq!(years, vec![2021, 2022, 2023, 2024, 2025, 2026]);
+    }
+
+    #[test]
+    fn test_average_dates_averages_day_of_year_on_2023_base() {
+        let dates = vec![
+            "2021-04-11".to_string(),
+            "2024-04-10".to_string(), // leap year: same day-of-year as Apr 11 in 2023
+        ];
+        assert_eq!(average_dates(&dates).as_deref(), Some("2023-04-11"));
+        assert_eq!(average_dates(&[]), None);
+    }
+
+    #[test]
+    fn test_parse_daily_csv() {
+        let csv = "\u{feff}\"Longitude (x)\",\"Latitude (y)\",\"Station Name\",\"Climate ID\",\"Date/Time\",\"Year\",\"Month\",\"Day\",\"Data Quality\",\"Max Temp (°C)\",\"Max Temp Flag\",\"Min Temp (°C)\",\"Min Temp Flag\",\"Mean Temp (°C)\",\"Mean Temp Flag\"\r\n\"-83.09\",\"42.10\",\"AMHERSTBURG\",\"6130257\",\"2025-01-01\",\"2025\",\"01\",\"01\",\"\",\"3.0\",\"\",\"0.0\",\"\",\"1.5\",\"\"\r\n\"-83.09\",\"42.10\",\"AMHERSTBURG\",\"6130257\",\"2025-01-02\",\"2025\",\"01\",\"02\",\"\",\"-1.5\",\"\",\"-2.5\",\"\",\"M\",\"\"\r\n";
+
+        let records = parse_daily_csv(csv).unwrap();
+        assert_eq!(
+            records,
+            vec![
+                DailyRecord {
+                    date: d(2025, 1, 1),
+                    mean_temp: Some(1.5)
+                },
+                DailyRecord {
+                    date: d(2025, 1, 2),
+                    mean_temp: None
+                },
+            ]
+        );
+
+        assert!(parse_daily_csv("<html>oops</html>").is_err());
+        assert!(parse_daily_csv("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_station_filters() {
+        let today = d(2026, 12, 17);
+        assert!(Aggregator::is_station_active(
+            Some("2026-12-15 12:30:09"),
+            today
+        ));
+        assert!(!Aggregator::is_station_active(
+            Some("2026-12-01 00:00:00"),
+            today
+        ));
+        assert!(!Aggregator::is_station_active(None, today));
+
+        assert!(Aggregator::has_sufficient_data(
+            Some("2015-01-01 00:00:00"),
+            Some("2026-12-15 00:00:00")
+        ));
+        assert!(!Aggregator::has_sufficient_data(
+            Some("2024-01-01 00:00:00"),
+            Some("2026-12-15 00:00:00")
+        ));
     }
 }
