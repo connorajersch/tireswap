@@ -24,7 +24,10 @@ pub struct AppState {
     pub db: Arc<Database>,
     pub geocode_client: reqwest::Client,
     pub geocode_cache: Arc<Mutex<HashMap<String, CacheEntry>>>,
-    pub geocode_base_url: String,
+    /// Base URL for the Google Geocoding API, used when `geocode_api_key` is set.
+    pub google_base_url: String,
+    /// Base URL for OpenStreetMap Nominatim, used when `geocode_api_key` is not set.
+    pub nominatim_base_url: String,
     pub geocode_api_key: Option<String>,
 }
 
@@ -369,7 +372,7 @@ async fn geocode_with_google(
     let payload: GoogleGeocodeResponse = response
         .json()
         .await
-        .map_err(|e| format!("failed to parse geocoding response: {}", e))?;
+        .map_err(|e| format!("failed to parse geocoding response: {}", e.without_url()))?;
 
     if payload.status == "ZERO_RESULTS" {
         return Ok(Vec::new());
@@ -431,6 +434,77 @@ async fn geocode_with_google(
             lat,
             lon,
             source: "google_maps".to_string(),
+        });
+    }
+
+    Ok(locations)
+}
+
+async fn geocode_with_nominatim(
+    client: &reqwest::Client,
+    base_url: &str,
+    kind: &SearchKind,
+) -> Result<Vec<LocationResult>, String> {
+    let query = match kind {
+        SearchKind::PostalCode { normalized } => format!("{}, Canada", normalized),
+        SearchKind::City { normalized } => format!("{}, Canada", normalized),
+    };
+
+    let base = base_url.trim_end_matches('/');
+    let url = format!("{}/search", base);
+
+    let response = client
+        .get(url)
+        .query(&[
+            ("q", query.as_str()),
+            ("format", "json"),
+            ("addressdetails", "1"),
+            ("limit", "1"),
+            ("countrycodes", "ca"),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("geocoding request failed: {}", e.without_url()))?;
+
+    if !response.status().is_success() {
+        return Err(format!(
+            "geocoding request failed with status {}",
+            response.status()
+        ));
+    }
+
+    let results: Vec<NominatimResult> = response
+        .json()
+        .await
+        .map_err(|e| format!("failed to parse geocoding response: {}", e.without_url()))?;
+
+    let mut locations = Vec::new();
+    for result in results.into_iter().take(1) {
+        let (lat, lon) = match (result.lat.parse::<f64>(), result.lon.parse::<f64>()) {
+            (Ok(lat), Ok(lon)) => (lat, lon),
+            _ => continue,
+        };
+
+        let (city, province, postal_code) = if let Some(address) = result.address {
+            let city = address
+                .city
+                .or(address.town)
+                .or(address.village)
+                .or(address.municipality)
+                .or(address.county);
+            let province = address.state.or(address.province);
+            (city, province, address.postcode)
+        } else {
+            (None, None, None)
+        };
+
+        locations.push(LocationResult {
+            city,
+            province,
+            postal_code,
+            lat,
+            lon,
+            source: "nominatim".to_string(),
         });
     }
 
@@ -523,25 +597,20 @@ async fn get_search(
         }
     }
 
-    let geocode_api_key = state.geocode_api_key.as_deref().ok_or_else(|| {
-        error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "CONFIG_ERROR",
-            "Geocoding provider is not configured",
-            Some(
-                "Set GOOGLE_MAPS_API_KEY, TIRESWAP_GOOGLE_MAPS_API_KEY, or GMAPS_API_KEY"
-                    .to_string(),
-            ),
-        )
-    })?;
-
-    let results = geocode_with_google(
-        &state.geocode_client,
-        &state.geocode_base_url,
-        geocode_api_key,
-        &kind,
-    )
-    .await
+    let results = match state.geocode_api_key.as_deref() {
+        Some(api_key) => {
+            geocode_with_google(
+                &state.geocode_client,
+                &state.google_base_url,
+                api_key,
+                &kind,
+            )
+            .await
+        }
+        None => {
+            geocode_with_nominatim(&state.geocode_client, &state.nominatim_base_url, &kind).await
+        }
+    }
     .map_err(|details| {
         error_response(
             StatusCode::BAD_GATEWAY,
@@ -637,6 +706,34 @@ struct GoogleAddressComponent {
     long_name: String,
     #[serde(default)]
     types: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct NominatimResult {
+    lat: String,
+    lon: String,
+    #[serde(default)]
+    address: Option<NominatimAddress>,
+}
+
+#[derive(Debug, Deserialize)]
+struct NominatimAddress {
+    #[serde(default)]
+    city: Option<String>,
+    #[serde(default)]
+    town: Option<String>,
+    #[serde(default)]
+    village: Option<String>,
+    #[serde(default)]
+    municipality: Option<String>,
+    #[serde(default)]
+    county: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    province: Option<String>,
+    #[serde(default)]
+    postcode: Option<String>,
 }
 
 #[cfg(test)]

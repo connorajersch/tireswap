@@ -185,7 +185,7 @@ Resolve a city name or Canadian postal code to coordinates and basic location me
 - `postal_code`: Postal code if returned by the provider
 - `lat`: Latitude
 - `lon`: Longitude
-- `source`: Geocoding provider identifier
+- `source`: Geocoding provider identifier (`google_maps` or `nominatim`)
 
 **Example Requests:**
 
@@ -224,6 +224,6 @@ curl "http://localhost:3000/api/search?query=M5V%202T6"
 
 **Provider Notes:**
 
-- Geocoding uses Google Geocoding API.
+- Geocoding uses the Google Geocoding API when `GOOGLE_MAPS_API_KEY`, `TIRESWAP_GOOGLE_MAPS_API_KEY`, or `GMAPS_API_KEY` is set in the backend environment (or `.env`, loaded with dotenvy).
+- Without a Google key, geocoding falls back to OpenStreetMap Nominatim (`source: "nominatim"`). Respect their usage policy and rate limits (1 request/second); set `TIRESWAP_NOMINATIM_UA` to customize the User-Agent header.
 - The API caches successful results in memory for 1 hour to reduce upstream calls.
-- Set `GOOGLE_MAPS_API_KEY`, `TIRESWAP_GOOGLE_MAPS_API_KEY`, or `GMAPS_API_KEY` in the backend environment.

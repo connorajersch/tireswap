@@ -59,7 +59,7 @@ Set a Google geocoding API key for `/api/search`:
 export GOOGLE_MAPS_API_KEY=your-key-here
 ```
 
-`TIRESWAP_GOOGLE_MAPS_API_KEY` and `GMAPS_API_KEY` are also supported.
+`TIRESWAP_GOOGLE_MAPS_API_KEY` and `GMAPS_API_KEY` are also supported. Without a Google key, `/api/search` falls back to OpenStreetMap Nominatim; set `TIRESWAP_NOMINATIM_UA` to customize the User-Agent header used for Nominatim requests.
 
 **API Endpoints:**
 
