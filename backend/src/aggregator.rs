@@ -612,27 +612,66 @@ fn parse_daily_csv(
         .collect())
 }
 
+/// Length of the trailing temperature window used to decide that the season has
+/// settled above or below 7°C.
+pub const SUSTAINED_WINDOW_DAYS: usize = 7;
+/// Minimum observed daily means required in the window (tolerates short gaps).
+pub const MIN_OBSERVED_WINDOW_DAYS: usize = 5;
+/// Daily mean temperature threshold for winter tire compounds.
+pub const TEMPERATURE_THRESHOLD_C: f64 = 7.0;
+
+/// Mean temperature over the trailing window of calendar days ending at `idx`.
+///
+/// Returns `None` when fewer than [`MIN_OBSERVED_WINDOW_DAYS`] days in the window
+/// have an observed mean.
+fn trailing_window_mean(sorted: &[&DailyRecord], idx: usize) -> Option<f64> {
+    let end = sorted[idx].date;
+    let start = end - Duration::days(SUSTAINED_WINDOW_DAYS as i64 - 1);
+    let mut sum = 0.0;
+    let mut observed = 0usize;
+
+    for record in sorted[..=idx].iter().rev() {
+        if record.date < start {
+            break;
+        }
+        if let Some(temp) = record.mean_temp {
+            sum += temp;
+            observed += 1;
+        }
+    }
+
+    if observed >= MIN_OBSERVED_WINDOW_DAYS {
+        Some(sum / observed as f64)
+    } else {
+        None
+    }
+}
+
 /// Compute one year's tire swap dates from that year's daily observations.
 ///
-/// * Summer: the day after the last day in the first half of the year with a mean
-///   temperature below 7°C.
-/// * Winter: the first day from July onwards where the mean temperature is above 7°C
-///   and the following day's is below 7°C.
+/// Both dates use the trailing 7-day mean temperature so an isolated cold day does
+/// not flip the season:
+///
+/// * Summer: the day after the last day in the first half of the year whose trailing
+///   7-day mean is below 7°C.
+/// * Winter: the first day from July onwards whose trailing 7-day mean is below 7°C.
 fn compute_switch_dates(records: &[DailyRecord]) -> (Option<NaiveDate>, Option<NaiveDate>) {
     let mut sorted: Vec<&DailyRecord> = records.iter().collect();
     sorted.sort_by_key(|r| r.date);
+    let window_means: Vec<Option<f64>> = (0..sorted.len())
+        .map(|idx| trailing_window_mean(&sorted, idx))
+        .collect();
 
-    // Summer: the day after the last below-7 day in spring.
-    let mut last_below_7_in_spring = None;
-    for (i, record) in sorted.iter().enumerate() {
-        if let Some(temp) = record.mean_temp
-            && temp < 7.0
-            && record.date.ordinal() <= 180
+    // Summer: the day after the last sustained below-7 window in spring.
+    let mut last_cold_window_in_spring = None;
+    for (idx, record) in sorted.iter().enumerate() {
+        if record.date.ordinal() <= 180
+            && window_means[idx].is_some_and(|mean| mean < TEMPERATURE_THRESHOLD_C)
         {
-            last_below_7_in_spring = Some(i);
+            last_cold_window_in_spring = Some(idx);
         }
     }
-    let switch_to_summer = last_below_7_in_spring.and_then(|idx| {
+    let switch_to_summer = last_cold_window_in_spring.and_then(|idx| {
         let next = sorted.get(idx + 1)?;
         // Only a real transition when a later day in the year has been observed. A
         // partial year that still ends in winter has blank days after the latest
@@ -643,16 +682,13 @@ fn compute_switch_dates(records: &[DailyRecord]) -> (Option<NaiveDate>, Option<N
         has_later_observation.then_some(next.date)
     });
 
-    // Winter: the first fall transition from above 7°C to below 7°C.
+    // Winter: the first sustained below-7 window from July onwards.
     let mut switch_to_winter = None;
-    for i in 0..sorted.len().saturating_sub(1) {
-        if sorted[i].date.ordinal() >= 182
-            && let (Some(temp_today), Some(temp_tomorrow)) =
-                (sorted[i].mean_temp, sorted[i + 1].mean_temp)
-            && temp_today > 7.0
-            && temp_tomorrow < 7.0
+    for (idx, record) in sorted.iter().enumerate() {
+        if record.date.ordinal() >= 182
+            && window_means[idx].is_some_and(|mean| mean < TEMPERATURE_THRESHOLD_C)
         {
-            switch_to_winter = Some(sorted[i].date);
+            switch_to_winter = Some(record.date);
             break;
         }
     }
@@ -693,52 +729,90 @@ mod tests {
         }
     }
 
+    /// Full year of daily records with temperatures from `temp(date)`.
+    fn year_with(year: i32, temp: impl Fn(NaiveDate) -> Option<f64>) -> Vec<DailyRecord> {
+        let mut records = Vec::new();
+        let mut date = d(year, 1, 1);
+        while date.year() == year {
+            records.push(DailyRecord {
+                date,
+                mean_temp: temp(date),
+            });
+            date += Duration::days(1);
+        }
+        records
+    }
+
     #[test]
-    fn test_compute_switch_dates_uses_last_spring_dip_and_first_fall_transition() {
-        let records = vec![
-            rec(2025, 1, 15, Some(-10.0)),
-            rec(2025, 4, 20, Some(4.0)),
-            rec(2025, 4, 21, Some(12.0)),
-            rec(2025, 5, 5, Some(6.0)), // last below-7 day in spring
-            rec(2025, 5, 6, Some(9.0)), // -> switch to summer
-            rec(2025, 9, 20, Some(8.0)),
-            rec(2025, 9, 21, Some(6.0)), // first fall transition -> switch to winter
-            rec(2025, 10, 10, Some(8.0)),
-            rec(2025, 10, 11, Some(5.0)), // later transition, ignored
-        ];
+    fn test_compute_switch_dates_uses_sustained_crossings() {
+        // Cold (4°C) through May 5, warm (10°C) May 6 to Sep 30, cold (4°C) from Oct 1.
+        // An isolated cold day (May 20 at 5°C) must not move the spring switch.
+        let records = year_with(2025, |date| {
+            if date == d(2025, 5, 20) {
+                Some(5.0)
+            } else if (date.month(), date.day()) <= (5, 5) || date.month() >= 10 {
+                Some(4.0)
+            } else {
+                Some(10.0)
+            }
+        });
 
         let (summer, winter) = compute_switch_dates(&records);
-        assert_eq!(summer, Some(d(2025, 5, 6)));
-        assert_eq!(winter, Some(d(2025, 9, 20)));
+        // Last day whose trailing 7-day mean is below 7°C is May 8; switch May 9.
+        assert_eq!(summer, Some(d(2025, 5, 9)));
+        // First day whose trailing 7-day mean is below 7°C is Oct 4.
+        assert_eq!(winter, Some(d(2025, 10, 4)));
     }
 
     #[test]
     fn test_compute_switch_dates_handles_missing_temps_and_partial_year() {
-        // Winter still ongoing: the last below-7 day is the final record, so there is
-        // no "day after" to switch on yet.
+        // Winter still ongoing: not enough observed days for a window yet.
         let records = vec![rec(2026, 1, 1, Some(-5.0)), rec(2026, 1, 2, Some(-6.0))];
         assert_eq!(compute_switch_dates(&records), (None, None));
 
         // Partial year whose CSV has blank temperatures after the latest observation.
-        let records = vec![
-            rec(2026, 1, 1, Some(-5.0)),
-            rec(2026, 1, 2, Some(-6.0)),
-            rec(2026, 1, 3, None),
-            rec(2026, 1, 4, None),
-        ];
+        let records = year_with(2026, |date| {
+            if date <= d(2026, 1, 12) {
+                Some(-5.0)
+            } else {
+                None
+            }
+        });
         let (summer, winter) = compute_switch_dates(&records);
         assert_eq!(summer, None);
         assert_eq!(winter, None);
 
-        // Spring done, fall not started yet.
-        let records = vec![
-            rec(2026, 4, 30, Some(5.0)),
-            rec(2026, 5, 1, Some(11.0)),
-            rec(2026, 7, 15, Some(22.0)),
-            rec(2026, 7, 16, None),
-        ];
+        // Spring done, fall not started yet (temps blank after mid-July).
+        let records = year_with(2026, |date| {
+            if date <= d(2026, 4, 30) {
+                Some(4.0)
+            } else if date <= d(2026, 7, 15) {
+                Some(15.0)
+            } else {
+                None
+            }
+        });
         let (summer, winter) = compute_switch_dates(&records);
-        assert_eq!(summer, Some(d(2026, 5, 1)));
+        assert_eq!(summer, Some(d(2026, 5, 2)));
+        assert_eq!(winter, None);
+    }
+
+    #[test]
+    fn test_trailing_window_tolerates_missing_days() {
+        // Cold through May 5 with one missing day (Apr 28), warm (12°C) from May 6.
+        let records = year_with(2025, |date| {
+            if date == d(2025, 4, 28) {
+                None
+            } else if (date.month(), date.day()) <= (5, 5) {
+                Some(3.0)
+            } else {
+                Some(12.0)
+            }
+        });
+
+        let (summer, winter) = compute_switch_dates(&records);
+        // Last day whose trailing 7-day mean is below 7°C is May 8; switch May 9.
+        assert_eq!(summer, Some(d(2025, 5, 9)));
         assert_eq!(winter, None);
     }
 

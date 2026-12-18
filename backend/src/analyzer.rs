@@ -3,6 +3,10 @@ use crate::nearest::{NearestStationFinder, StationWithDistance};
 use crate::stats::{SEASON_SUMMER, SEASON_WINTER, StoredOutlier};
 use std::collections::HashMap;
 
+/// Distance floor for station weights: `weight = 1 / (distance_km + 25)`. The floor
+/// keeps the nearest stations roughly balanced when they are all close together.
+pub const DISTANCE_WEIGHT_FLOOR_KM: f64 = 25.0;
+
 #[derive(Debug, Clone)]
 pub struct Recommendation {
     pub switch_to_summer: Option<String>,
@@ -81,8 +85,8 @@ impl<'a> Analyzer<'a> {
             .finder
             .find_k_nearest(latitude, longitude, num_stations);
 
-        let mut summer_dates = Vec::new();
-        let mut winter_dates = Vec::new();
+        let mut summer_dates: Vec<(String, f64)> = Vec::new();
+        let mut winter_dates: Vec<(String, f64)> = Vec::new();
         let mut summer_stations_with_data = 0;
         let mut winter_stations_with_data = 0;
         let mut outlier_groups: HashMap<(u8, i64), Outlier> = HashMap::new();
@@ -92,11 +96,11 @@ impl<'a> Analyzer<'a> {
                 Ok(data_records) => {
                     if let Some(data) = data_records.first() {
                         if let Some(switch_summer) = &data.switch_to_summer {
-                            summer_dates.push(switch_summer.clone());
+                            summer_dates.push((switch_summer.clone(), station.distance_km));
                             summer_stations_with_data += 1;
                         }
                         if let Some(switch_winter) = &data.switch_to_winter {
-                            winter_dates.push(switch_winter.clone());
+                            winter_dates.push((switch_winter.clone(), station.distance_km));
                             winter_stations_with_data += 1;
                         }
                         collect_outliers(data.outliers.as_deref(), &mut outlier_groups);
@@ -106,17 +110,8 @@ impl<'a> Analyzer<'a> {
             }
         }
 
-        let switch_to_summer = if !summer_dates.is_empty() {
-            calculate_average_date(&summer_dates)
-        } else {
-            None
-        };
-
-        let switch_to_winter = if !winter_dates.is_empty() {
-            calculate_average_date(&winter_dates)
-        } else {
-            None
-        };
+        let switch_to_summer = calculate_average_date(&summer_dates);
+        let switch_to_winter = calculate_average_date(&winter_dates);
 
         let data_years = calculate_data_years_stats(&nearest_stations);
         let mut outliers: Vec<Outlier> = outlier_groups.into_values().collect();
@@ -313,19 +308,30 @@ fn day_of_year_to_date(day: u32) -> String {
     "Invalid date".to_string()
 }
 
-/// Calculate the average date from a list of date strings
-fn calculate_average_date(dates: &[String]) -> Option<String> {
-    let days: Vec<u32> = dates
-        .iter()
-        .filter_map(|d| parse_date_to_day_of_year(d))
-        .collect();
+/// Weight applied to a station's date: closer stations count more.
+pub fn distance_weight(distance_km: f64) -> f64 {
+    1.0 / (distance_km.max(0.0) + DISTANCE_WEIGHT_FLOOR_KM)
+}
 
-    if days.is_empty() {
+/// Calculate the distance-weighted average date from `(date, distance_km)` pairs,
+/// rounded to the nearest day.
+fn calculate_average_date(dates: &[(String, f64)]) -> Option<String> {
+    let mut weighted_sum = 0.0;
+    let mut total_weight = 0.0;
+
+    for (date, distance_km) in dates {
+        if let Some(day) = parse_date_to_day_of_year(date) {
+            let weight = distance_weight(*distance_km);
+            weighted_sum += day as f64 * weight;
+            total_weight += weight;
+        }
+    }
+
+    if total_weight <= 0.0 {
         return None;
     }
 
-    let sum: u32 = days.iter().sum();
-    let avg = sum / days.len() as u32;
+    let avg = (weighted_sum / total_weight).round() as u32;
     Some(day_of_year_to_date(avg))
 }
 
@@ -405,6 +411,27 @@ mod tests {
         assert_eq!(rec.switch_to_summer.as_deref(), Some("May 15"));
         assert_eq!(rec.switch_to_winter.as_deref(), Some("November 15"));
         assert!(rec.outliers.is_empty());
+    }
+
+    #[test]
+    fn test_analyze_weights_closer_stations_more() {
+        let db = Database::new_in_memory().unwrap();
+        db.initialize_schema().unwrap();
+        db.insert_station(1, &"Near".to_string(), -79.4, 43.7, None, None)
+            .unwrap();
+        db.insert_station(2, &"Far".to_string(), -79.4, 44.6, None, None)
+            .unwrap();
+        db.upsert_data(1, 2026, Some("2023-05-01"), None, None)
+            .unwrap();
+        db.upsert_data(2, 2026, Some("2023-05-21"), None, None)
+            .unwrap();
+
+        let analyzer = Analyzer::new(&db).unwrap();
+        let rec = analyzer.analyze(43.7, -79.4, 2).unwrap();
+
+        // Weights: near 1/25 = 0.04, far 1/(100.1+25) = 0.008. Equal weighting would
+        // average May 1 and May 21 to May 11; weighting by distance lands on May 4.
+        assert_eq!(rec.switch_to_summer.as_deref(), Some("May 4"));
     }
 
     #[test]
