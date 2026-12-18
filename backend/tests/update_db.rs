@@ -8,14 +8,26 @@ fn d(y: i32, m: u32, day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(y, m, day).unwrap()
 }
 
+/// Encode coordinates the way the ECCC climate-stations GeoJSON does:
+/// packed `DDMMSSsss` integers (degrees, minutes, seconds with thousandths).
+fn encode_dms(deg: f64) -> i64 {
+    let sign = if deg < 0.0 { -1 } else { 1 };
+    let abs = deg.abs();
+    let degrees = abs.trunc();
+    let rem_min = (abs - degrees) * 60.0;
+    let minutes = rem_min.trunc();
+    let seconds = (rem_min - minutes) * 60.0;
+    sign * ((degrees * 10_000_000.0) + (minutes * 100_000.0) + (seconds * 1_000.0)).round() as i64
+}
+
 fn station_feature(id: i64, name: &str, first: &str, last: &str, lon: f64, lat: f64) -> String {
     serde_json::json!({
         "type": "Feature",
         "properties": {
             "STN_ID": id,
             "STATION_NAME": name,
-            "LONGITUDE": (lon * 10_000_000.0).round() as i64,
-            "LATITUDE": (lat * 10_000_000.0).round() as i64,
+            "LONGITUDE": encode_dms(lon),
+            "LATITUDE": encode_dms(lat),
             "DLY_FIRST_DATE": first,
             "DLY_LAST_DATE": last,
         }
@@ -187,6 +199,14 @@ async fn incremental_update_only_downloads_new_data() {
     }
     assert!(db.get_data_by_station(1003).unwrap().is_empty());
     assert!(db.get_data_by_station(1004).unwrap().is_empty());
+
+    // Station coordinates come back as decimal degrees, not raw packed DMS.
+    let (_, _, lon_a, lat_a) = db.get_station_by_id(1001).unwrap().unwrap();
+    assert!((lon_a - -80.0).abs() < 1e-9, "lon_a = {lon_a}");
+    assert!((lat_a - 43.0).abs() < 1e-9, "lat_a = {lat_a}");
+    let (_, _, lon_b, lat_b) = db.get_station_by_id(1002).unwrap().unwrap();
+    assert!((lon_b - -80.5).abs() < 1e-9, "lon_b = {lon_b}");
+    assert!((lat_b - 43.5).abs() < 1e-9, "lat_b = {lat_b}");
 
     // Aggregate over 2021..=2026: the 7-day mean crosses 7°C on Apr 13 and Nov 9.
     let data_a = db.get_data_by_station(1001).unwrap();

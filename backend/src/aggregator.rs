@@ -9,6 +9,22 @@ pub const STATIONS_URL: &str =
     "https://api.weather.gc.ca/collections/climate-stations/items?limit=99999";
 pub const CLIMATE_DATA_URL: &str = "https://climate.weather.gc.ca/climate_data/bulk_data_e.html";
 
+/// Decode an ECCC station coordinate from the climate-stations GeoJSON.
+///
+/// The API returns integers packed as `DDMMSSsss`: degrees * 10_000_000 +
+/// minutes * 100_000 + seconds * 1_000 (seconds may have a fractional part).
+/// For example `421632000` is 42°16'32" = 42.27556°, not 42.1632°. The sign
+/// carries the hemisphere. Verified against the decimal `Latitude (y)` /
+/// `Longitude (x)` columns in the daily bulk CSV headers.
+fn decode_station_coordinate(value: i64) -> f64 {
+    let sign = if value < 0 { -1.0 } else { 1.0 };
+    let abs = value.unsigned_abs();
+    let degrees = (abs / 10_000_000) as f64;
+    let minutes = ((abs / 100_000) % 100) as f64;
+    let seconds = (abs % 100_000) as f64 / 1_000.0;
+    sign * (degrees + minutes / 60.0 + seconds / 3600.0)
+}
+
 /// Analysis window: the current calendar year plus the five prior years.
 pub const WINDOW_YEARS: i64 = 6;
 
@@ -263,8 +279,8 @@ impl<'a> Aggregator<'a> {
                 properties["LATITUDE"].as_i64(),
             ) {
                 stats.stations_total += 1;
-                let lon_x = lon as f64 / 10000000.0;
-                let lat_y = lat as f64 / 10000000.0;
+                let lon_x = decode_station_coordinate(lon);
+                let lat_y = decode_station_coordinate(lat);
                 let dly_first_date = properties["DLY_FIRST_DATE"].as_str();
                 let dly_last_date = properties["DLY_LAST_DATE"].as_str();
 
@@ -937,6 +953,21 @@ mod tests {
 
         assert!(parse_daily_csv("<html>oops</html>").is_err());
         assert!(parse_daily_csv("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_decode_station_coordinate() {
+        // Real values from the ECCC climate-stations GeoJSON, cross-checked with the
+        // decimal coordinates in the daily bulk CSV headers.
+        assert!((decode_station_coordinate(421632000) - 42.2755556).abs() < 1e-6);
+        assert!((decode_station_coordinate(-825720000) - -82.9555556).abs() < 1e-6);
+        assert!((decode_station_coordinate(483424030) - 48.5733417).abs() < 1e-6);
+        assert!((decode_station_coordinate(-1232331660) - -123.3921278).abs() < 1e-6);
+        assert!((decode_station_coordinate(423052062) - 42.5144617).abs() < 1e-6);
+        assert!((decode_station_coordinate(-813810092) - -81.6361367).abs() < 1e-6);
+        // Three-digit longitude west of 100°W and a whole-degree value.
+        assert!((decode_station_coordinate(-1410000000) - -141.0).abs() < 1e-9);
+        assert!((decode_station_coordinate(450000000) - 45.0).abs() < 1e-9);
     }
 
     #[test]
