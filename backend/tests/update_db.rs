@@ -59,8 +59,8 @@ fn mock_year<'a>(server: &'a MockServer, station_id: i64, year: i64, csv: String
 }
 
 /// Daily CSV for one station-year with a simple climate: cold before April 11 and from
-/// November 5 onwards, warm in between. Every year therefore yields
-/// switch_to_summer = April 11 and switch_to_winter = November 4.
+/// November 5 onwards, warm in between. With the trailing 7-day window every year yields
+/// switch_to_summer = April 13 and switch_to_winter = November 9.
 fn year_csv(year: i32, reported_until: Option<NaiveDate>) -> String {
     let mut out = String::from(
         "\u{feff}\"Longitude (x)\",\"Latitude (y)\",\"Station Name\",\"Climate ID\",\"Date/Time\",\"Year\",\"Month\",\"Day\",\"Data Quality\",\"Max Temp (°C)\",\"Max Temp Flag\",\"Min Temp (°C)\",\"Min Temp Flag\",\"Mean Temp (°C)\",\"Mean Temp Flag\"\r\n",
@@ -188,12 +188,12 @@ async fn incremental_update_only_downloads_new_data() {
     assert!(db.get_data_by_station(1003).unwrap().is_empty());
     assert!(db.get_data_by_station(1004).unwrap().is_empty());
 
-    // Aggregate over 2021..=2026: Apr 11 (ordinals 101/102 avg 101) and Nov 4 (308/309 avg 308).
+    // Aggregate over 2021..=2026: the 7-day mean crosses 7°C on Apr 13 and Nov 9.
     let data_a = db.get_data_by_station(1001).unwrap();
     assert_eq!(data_a.len(), 1);
     assert_eq!(data_a[0].year, 2026);
-    assert_eq!(data_a[0].switch_to_summer.as_deref(), Some("2023-04-11"));
-    assert_eq!(data_a[0].switch_to_winter.as_deref(), Some("2023-11-04"));
+    assert_eq!(data_a[0].switch_to_summer.as_deref(), Some("2023-04-13"));
+    assert_eq!(data_a[0].switch_to_winter.as_deref(), Some("2023-11-09"));
 
     // Run 2: nothing changed -> no climate data requested at all.
     let stats = aggregator.update(&options).await.unwrap();
@@ -284,8 +284,8 @@ async fn incremental_update_only_downloads_new_data() {
     // A partial 2027 contributes no dates yet; the aggregate still comes from 2022..2026.
     let data_2027 = db.get_data_by_station(1001).unwrap();
     assert_eq!(data_2027[0].year, 2027);
-    assert_eq!(data_2027[0].switch_to_summer.as_deref(), Some("2023-04-11"));
-    assert_eq!(data_2027[0].switch_to_winter.as_deref(), Some("2023-11-04"));
+    assert_eq!(data_2027[0].switch_to_summer.as_deref(), Some("2023-04-13"));
+    assert_eq!(data_2027[0].switch_to_winter.as_deref(), Some("2023-11-09"));
 
     // Run 6, later in 2027 with nothing new: 2026 is already finalized, so no requests.
     stations_mock.delete();
@@ -361,8 +361,8 @@ async fn failed_year_is_retried_on_next_update() {
     }
 
     let data = db.get_data_by_station(2001).unwrap();
-    assert_eq!(data[0].switch_to_summer.as_deref(), Some("2023-04-11"));
-    assert_eq!(data[0].switch_to_winter.as_deref(), Some("2023-11-04"));
+    assert_eq!(data[0].switch_to_summer.as_deref(), Some("2023-04-13"));
+    assert_eq!(data[0].switch_to_winter.as_deref(), Some("2023-11-09"));
 }
 
 #[tokio::test]
@@ -401,8 +401,8 @@ async fn redirect_for_missing_year_is_recorded_and_not_retried() {
     assert_eq!(redirect_2021.hits(), 1);
 
     let data = db.get_data_by_station(3001).unwrap();
-    assert_eq!(data[0].switch_to_summer.as_deref(), Some("2023-04-11"));
-    assert_eq!(data[0].switch_to_winter.as_deref(), Some("2023-11-04"));
+    assert_eq!(data[0].switch_to_summer.as_deref(), Some("2023-04-13"));
+    assert_eq!(data[0].switch_to_winter.as_deref(), Some("2023-11-09"));
 
     // The station reports a new day: only the current year is requested, 2021 is not retried.
     stations_mock.delete();

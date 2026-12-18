@@ -181,6 +181,8 @@ Get recommended tire swap dates for a specific location based on historical weat
 
 **Outlier handling:** for each station and season, yearly switch dates that are more than 21 calendar days from the station median are excluded from the typical date when at least four years are available and at least three remain. The excluded years are reported in `quality.outliers` so the recommendation reflects a typical year while the unusual ones stay visible.
 
+**Switch definitions and station weighting:** a station-year switches to summer on the day after the last day in the first half of the year whose trailing 7-day mean temperature is below 7°C, and to winter on the first day from July onwards whose trailing 7-day mean is below 7°C (windows need at least 5 observed days). The location recommendation averages the stations' typical dates weighted by `1 / (distance_km + 25)`, so closer stations count more while nearby stations stay roughly balanced.
+
 **Example Requests:**
 
 ```bash
