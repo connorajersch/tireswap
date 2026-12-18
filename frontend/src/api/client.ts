@@ -1,21 +1,34 @@
+import { ApiError, type OptimalDatesResponse, type SearchApiResponse } from "./types";
+import { getOptimalDatesStatic, searchLocationsStatic } from "./staticClient";
+
+export { ApiError };
+export type {
+  DataYearsSummary,
+  DistanceSummary,
+  OptimalDatesResponse,
+  OutlierSummary,
+  SearchApiResponse,
+  SearchLocation,
+  SeasonalQuality,
+  StationSummary,
+} from "./types";
+
+export type DataMode = "api" | "static";
+
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
 const API_TOKEN = import.meta.env.VITE_API_TOKEN;
 
-if (!API_BASE_URL) {
+/** "api" calls the Rust backend; "static" reads the precomputed GitHub Pages bundle. */
+export const dataMode: DataMode =
+  import.meta.env.VITE_DATA_MODE === "api" || import.meta.env.VITE_DATA_MODE === "static"
+    ? import.meta.env.VITE_DATA_MODE
+    : API_BASE_URL
+      ? "api"
+      : "static";
+
+if (dataMode === "api" && !API_BASE_URL) {
   // eslint-disable-next-line no-console
   console.warn("VITE_API_BASE_URL is not set. API calls will fail.");
-}
-
-export class ApiError extends Error {
-  status: number;
-  details?: unknown;
-
-  constructor(message: string, status: number, details?: unknown) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-    this.details = details;
-  }
 }
 
 type RequestOptions = Omit<RequestInit, "headers"> & {
@@ -24,7 +37,7 @@ type RequestOptions = Omit<RequestInit, "headers"> & {
 
 export const apiClient = async <T>(
   path: string,
-  options: RequestOptions = {}
+  options: RequestOptions = {},
 ): Promise<T> => {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
@@ -52,86 +65,32 @@ export const apiClient = async <T>(
   return (await response.json()) as T;
 };
 
-export type SearchLocation = {
-  city: string | null;
-  province: string | null;
-  postal_code: string | null;
-  lat: number;
-  lon: number;
-  source: string;
-};
-
-export type SearchApiResponse = {
-  query: string;
-  normalized_query: string;
-  results: SearchLocation[];
-};
-
 export const searchLocations = async (query: string): Promise<SearchApiResponse> => {
+  if (dataMode === "static") {
+    return searchLocationsStatic(query);
+  }
   const params = new URLSearchParams({ query });
   return apiClient<SearchApiResponse>(`/api/search?${params.toString()}`);
 };
 
-export type StationSummary = {
-  id: number;
-  name: string;
-  distance_km: number;
-};
-
-export type DistanceSummary = {
-  min: number | null;
-  avg: number | null;
-  max: number | null;
-};
-
-export type SeasonalQuality = {
-  stations_with_data: number;
-  coverage_pct: number;
-};
-
-export type DataYearsSummary = {
-  min_span_years: number | null;
-  avg_span_years: number | null;
-  max_span_years: number | null;
-};
-
-export type OutlierSummary = {
-  season: "summer" | "winter";
-  year: number;
-  date: string;
-  deviation_days: number;
-  stations_affected: number;
-};
-
-export type OptimalDatesResponse = {
-  latitude: number;
-  longitude: number;
-  switch_to_summer: string | null;
-  switch_to_winter: string | null;
-  stations_analyzed: number;
-  stations: {
-    requested: number;
-    returned: number;
-    list: StationSummary[];
-    distance_km: DistanceSummary;
-  };
-  quality: {
-    summer: SeasonalQuality;
-    winter: SeasonalQuality;
-    data_years: DataYearsSummary;
-    outliers: OutlierSummary[];
-  };
+export type OptimalDatesOptions = {
+  numStations?: number;
+  /** Precomputed location id; only used in static mode to skip the nearest-location lookup. */
+  dataId?: string;
 };
 
 export const getOptimalDates = async (
   latitude: number,
   longitude: number,
-  numStations = 5
+  options: OptimalDatesOptions = {},
 ): Promise<OptimalDatesResponse> => {
+  if (dataMode === "static") {
+    return getOptimalDatesStatic(latitude, longitude, options.dataId);
+  }
   const params = new URLSearchParams({
     latitude: latitude.toString(),
     longitude: longitude.toString(),
-    num_stations: numStations.toString(),
+    num_stations: (options.numStations ?? 5).toString(),
   });
   return apiClient<OptimalDatesResponse>(`/api/optimal-dates?${params.toString()}`);
 };

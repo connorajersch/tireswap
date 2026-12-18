@@ -47,6 +47,7 @@ const Results = () => {
 
   const locationLabel = searchParams.get("location") ?? "your location";
   const postalCode = searchParams.get("postalCode");
+  const dataId = searchParams.get("data_id") ?? undefined;
   const latitudeRaw = searchParams.get("latitude");
   const longitudeRaw = searchParams.get("longitude");
 
@@ -80,24 +81,26 @@ const Results = () => {
       try {
         const response = await getOptimalDates(
           coordinates.latitude,
-          coordinates.longitude
+          coordinates.longitude,
+          { dataId },
         );
         setData(response);
         setStatus("success");
       } catch (error) {
         const fallbackMessage = "Failed to load recommendation results.";
-        const nextError = error instanceof ApiError
-          ? readApiErrorMessage(error)
-          : error instanceof Error
-            ? error.message
-            : fallbackMessage;
+        const nextError =
+          error instanceof ApiError
+            ? readApiErrorMessage(error)
+            : error instanceof Error
+              ? error.message
+              : fallbackMessage;
         setErrorMessage(nextError);
         setStatus("error");
       }
     };
 
     void load();
-  }, [coordinates]);
+  }, [coordinates, dataId]);
 
   return (
     <section className="page">

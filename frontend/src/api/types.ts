@@ -1,0 +1,79 @@
+export class ApiError extends Error {
+  status: number;
+  details?: unknown;
+
+  constructor(message: string, status: number, details?: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.details = details;
+  }
+}
+
+export type SearchLocation = {
+  city: string | null;
+  province: string | null;
+  postal_code: string | null;
+  lat: number;
+  lon: number;
+  source: string;
+  /** Precomputed location id used by the static data bundle (e.g. "c-6167865"). */
+  data_id?: string;
+};
+
+export type SearchApiResponse = {
+  query: string;
+  normalized_query: string;
+  results: SearchLocation[];
+};
+
+export type StationSummary = {
+  id: number;
+  name: string;
+  distance_km: number;
+};
+
+export type DistanceSummary = {
+  min: number | null;
+  avg: number | null;
+  max: number | null;
+};
+
+export type SeasonalQuality = {
+  stations_with_data: number;
+  coverage_pct: number;
+};
+
+export type DataYearsSummary = {
+  min_span_years: number | null;
+  avg_span_years: number | null;
+  max_span_years: number | null;
+};
+
+export type OutlierSummary = {
+  season: "summer" | "winter";
+  year: number;
+  date: string;
+  deviation_days: number;
+  stations_affected: number;
+};
+
+export type OptimalDatesResponse = {
+  latitude: number;
+  longitude: number;
+  switch_to_summer: string | null;
+  switch_to_winter: string | null;
+  stations_analyzed: number;
+  stations: {
+    requested: number;
+    returned: number;
+    list: StationSummary[];
+    distance_km: DistanceSummary;
+  };
+  quality: {
+    summer: SeasonalQuality;
+    winter: SeasonalQuality;
+    data_years: DataYearsSummary;
+    outliers: OutlierSummary[];
+  };
+};
