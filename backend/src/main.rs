@@ -47,7 +47,7 @@ struct Args {
     db_path: String,
 
     /// Create a public client token with this name and print it once
-    #[arg(long, value_name = "NAME")]
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["list_tokens", "revoke_token"])]
     create_token: Option<String>,
 
     /// Requests per minute allowed for a token created with --create-token
@@ -55,11 +55,11 @@ struct Args {
     token_rate_limit: u32,
 
     /// List public client tokens (names, limits, and status; never token values)
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["create_token", "revoke_token"])]
     list_tokens: bool,
 
     /// Revoke a public client token by name
-    #[arg(long, value_name = "NAME")]
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["create_token", "list_tokens"])]
     revoke_token: Option<String>,
 }
 
@@ -88,6 +88,7 @@ async fn main() {
         return;
     }
     if let Some(name) = &args.revoke_token {
+        let name = name.trim();
         match db.revoke_client_token(name) {
             Ok(1) => println!("Revoked token '{}'.", name),
             Ok(_) => {
@@ -235,7 +236,7 @@ fn create_token(db: &Database, name: &str, rate_limit_per_minute: u32) -> Result
             if message.contains("UNIQUE") && message.contains("client_tokens.name") {
                 format!("a token named '{}' already exists", name)
             } else if message.contains("UNIQUE") {
-                format!("generated token collided with an existing token; retry")
+                "generated token collided with an existing token; retry".to_string()
             } else {
                 message
             }
@@ -274,4 +275,54 @@ fn list_tokens(db: &Database) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_db() -> Database {
+        let db = Database::new_in_memory().unwrap();
+        db.initialize_schema().unwrap();
+        db
+    }
+
+    #[test]
+    fn create_token_trims_name_and_persists_limit() {
+        let db = test_db();
+        create_token(&db, "  web  ", 5).unwrap();
+
+        let tokens = db.list_client_tokens().unwrap();
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0].name, "web");
+        assert_eq!(tokens[0].rate_limit_per_minute, 5);
+        assert_eq!(tokens[0].revoked_at, None);
+    }
+
+    #[test]
+    fn create_token_rejects_empty_name_and_zero_limit() {
+        let db = test_db();
+        assert!(create_token(&db, "   ", 60).is_err());
+        assert!(create_token(&db, "web", 0).is_err());
+        assert!(db.list_client_tokens().unwrap().is_empty());
+    }
+
+    #[test]
+    fn create_token_duplicate_name_returns_friendly_error() {
+        let db = test_db();
+        create_token(&db, "web", 60).unwrap();
+        let err = create_token(&db, " web ", 60).unwrap_err();
+        assert!(
+            err.contains("a token named 'web' already exists"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn list_tokens_handles_empty_and_populated_databases() {
+        let db = test_db();
+        list_tokens(&db).unwrap();
+        create_token(&db, "web", 60).unwrap();
+        list_tokens(&db).unwrap();
+    }
 }

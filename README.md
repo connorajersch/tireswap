@@ -114,6 +114,23 @@ Set these repository secrets to enable deployment:
 - `VPS_USER`
 - `VPS_SSH_KEY`
 - `VPS_SSH_PORT` (optional, defaults to `22`)
+- `VITE_API_TOKEN` (public client token inlined into the frontend bundle at build time; deploy is skipped without it)
+
+### Client tokens in production
+
+`/api/*` requires a bearer token; `/health` stays public. Create the production token against the service database (the database lives at `/var/lib/tireswap/tireswap.db` per the systemd unit):
+
+```bash
+sudo -u tireswap /opt/tireswap/current/backend/bin/tireswap-backend \
+  --db-path /var/lib/tireswap/tireswap.db --create-token web
+```
+
+Copy the printed token into the `VITE_API_TOKEN` GitHub Actions secret (or export it before running `./scripts/build_frontend.sh` for a manual build), then redeploy. Vite inlines the value at build time: to rotate a token, create the new token, update the secret, redeploy, then revoke the old token by name:
+
+```bash
+sudo -u tireswap /opt/tireswap/current/backend/bin/tireswap-backend \
+  --db-path /var/lib/tireswap/tireswap.db --revoke-token web
+```
 
 ## Development Roadmap
 

@@ -1,7 +1,7 @@
 use axum::{
     Router,
     extract::{Query, State},
-    http::{Method, StatusCode},
+    http::{Method, StatusCode, header},
     middleware,
     response::{IntoResponse, Json},
     routing::get,
@@ -652,6 +652,16 @@ async fn get_search(
     Ok(Json(response))
 }
 
+/// Fallback for unmatched paths under `/api`, shaped like the rest of the API.
+async fn api_not_found() -> impl IntoResponse {
+    error_response(
+        StatusCode::NOT_FOUND,
+        "NOT_FOUND",
+        "Unknown API endpoint",
+        None,
+    )
+}
+
 /// Health check endpoint
 async fn health_check() -> impl IntoResponse {
     Json(serde_json::json!({
@@ -668,7 +678,11 @@ pub fn create_router(state: AppState) -> Router {
     let api_routes = Router::new()
         .route("/optimal-dates", get(get_optimal_dates))
         .route("/search", get(get_search))
-        .route_layer(middleware::from_fn_with_state(
+        // An explicit fallback keeps unknown /api/* paths inside this nested
+        // router, so the auth layer below also runs for them (and for 405s)
+        // instead of falling through to the outer router's unauthenticated 404.
+        .fallback(api_not_found)
+        .layer(middleware::from_fn_with_state(
             state.clone(),
             require_api_token,
         ));
@@ -680,7 +694,9 @@ pub fn create_router(state: AppState) -> Router {
             CorsLayer::new()
                 .allow_origin(Any)
                 .allow_methods([Method::GET])
-                .allow_headers(Any),
+                // Authorization must be listed explicitly: the Fetch spec does
+                // not treat a wildcard as covering it.
+                .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]),
         )
         .with_state(state)
 }

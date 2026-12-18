@@ -208,18 +208,20 @@ pub async fn require_api_token(
     let token_row = match state.db.find_active_client_token(&token_hash) {
         Ok(row) => row,
         Err(e) => {
+            // Do not expose database error details to unauthenticated callers.
+            eprintln!("Failed to look up API token: {}", e);
             let (status, json) = error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "INTERNAL_ERROR",
                 "Failed to look up API token",
-                Some(e.to_string()),
+                None,
             );
             return (status, json).into_response();
         }
     };
 
     let (token_id, limit) = match token_row {
-        Some((id, limit)) => (id, limit.max(0) as u32),
+        Some((id, limit)) => (id, u32::try_from(limit.max(0)).unwrap_or(u32::MAX)),
         None => return unauthorized(Some("Token is unknown or has been revoked".into())),
     };
 

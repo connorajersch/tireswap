@@ -127,9 +127,57 @@ async fn health_and_cors_preflight_work_without_token() {
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
         .to_ascii_lowercase();
+    let allowed_headers: Vec<&str> = allowed.split(',').map(str::trim).collect();
     assert!(
-        allowed.contains("authorization") || allowed == "*",
-        "preflight must allow Authorization header, got: {allowed}"
+        allowed_headers.contains(&"authorization"),
+        "preflight must explicitly allow Authorization, got: {allowed}"
+    );
+}
+
+#[tokio::test]
+async fn unknown_api_paths_also_require_a_token() {
+    let test = TestApp::new();
+    test.add_token("web", "ts_valid_token", 60);
+
+    for uri in ["/api/does-not-exist", "/api", "/api/search/"] {
+        let response = test.get(uri).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated request to {uri} must be rejected"
+        );
+    }
+
+    // With a valid token the router still reports the real 404.
+    let response = test
+        .get_with_token("/api/does-not-exist", "ts_valid_token")
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn failed_authentication_does_not_consume_budget() {
+    let server = mock_nominatim();
+    let test = TestApp::with_nominatim(server.url(""));
+    test.add_token("web", "ts_valid_token", 1);
+
+    for _ in 0..5 {
+        let response = test
+            .get_with_token("/api/search?query=Toronto", "ts_wrong_token")
+            .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    let response = test
+        .get_with_token("/api/search?query=Toronto", "ts_valid_token")
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get("x-ratelimit-remaining")
+            .and_then(|value| value.to_str().ok()),
+        Some("0")
     );
 }
 
@@ -232,6 +280,16 @@ async fn over_limit_returns_429_with_retry_after() {
 
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(json["error"]["code"], "RATE_LIMITED");
+    assert!(
+        headers.get(header::WWW_AUTHENTICATE).is_none(),
+        "429 must not ask the client to authenticate"
+    );
+    assert_eq!(
+        headers
+            .get("x-ratelimit-limit")
+            .and_then(|value| value.to_str().ok()),
+        Some("2")
+    );
     assert_eq!(
         headers
             .get("x-ratelimit-remaining")
@@ -283,8 +341,7 @@ async fn revoked_token_is_rejected() {
 }
 
 #[tokio::test]
-async fn rate_limited_requests_still_carry_www_authenticate_free_json_error() {
-    // Sanity check the 429 body shape documented in API.md.
+async fn rate_limited_response_has_json_error_shape_and_no_www_authenticate() {
     let server = mock_nominatim();
     let test = TestApp::with_nominatim(server.url(""));
     test.add_token("web", "ts_shape_token", 1);
@@ -295,9 +352,10 @@ async fn rate_limited_requests_still_carry_www_authenticate_free_json_error() {
     let response = test
         .get_with_token("/api/search?query=Toronto", "ts_shape_token")
         .await;
-    let (status, _, json) = response_json(response).await;
+    let (status, headers, json) = response_json(response).await;
 
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(headers.get(header::WWW_AUTHENTICATE).is_none());
     assert!(json["error"]["message"].is_string());
     assert!(json["error"]["details"].is_string());
 }

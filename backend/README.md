@@ -71,7 +71,7 @@ cargo run -- --list-tokens
 cargo run -- --revoke-token web
 ```
 
-Requests with a missing, malformed, unknown, or revoked token get `401 Unauthorized`; requests over the token's per-minute budget get `429 Too Many Requests` with a `Retry-After` header. Responses include `X-RateLimit-Limit` and `X-RateLimit-Remaining`. The frontend reads its token from `VITE_API_TOKEN`.
+Requests with a missing, malformed, unknown, or revoked token get `401 Unauthorized`; requests over the token's per-minute budget get `429 Too Many Requests` with a `Retry-After` header. Authenticated responses (including throttled `429`s) include `X-RateLimit-Limit` and `X-RateLimit-Remaining`. The frontend reads its token from `VITE_API_TOKEN` and inlines it at build time; on the VPS, create tokens against the service database with `--db-path /var/lib/tireswap/tireswap.db` (see the root README's production rollout section).
 
 Set a Google geocoding API key for `/api/search`:
 
