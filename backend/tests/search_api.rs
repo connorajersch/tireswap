@@ -4,7 +4,11 @@ use serde_json::Value;
 use tower::util::ServiceExt;
 
 use backend::api::{AppState, create_router};
+use backend::auth::{RateLimiter, hash_token};
 use backend::db::Database;
+
+/// Plaintext token seeded into the test database for every request.
+const TEST_TOKEN: &str = "ts_search_api_test_token";
 
 fn build_state(base_url: String) -> AppState {
     build_state_with(base_url.clone(), base_url, Some("test-key".to_string()))
@@ -17,6 +21,8 @@ fn build_state_with(
 ) -> AppState {
     let db = Database::new_in_memory().expect("db init");
     db.initialize_schema().expect("schema init");
+    db.create_client_token("tests", &hash_token(TEST_TOKEN), 60)
+        .expect("seed token");
 
     AppState {
         db: std::sync::Arc::new(db),
@@ -25,7 +31,16 @@ fn build_state_with(
         google_base_url,
         nominatim_base_url,
         geocode_api_key: api_key,
+        rate_limiter: std::sync::Arc::new(RateLimiter::new()),
     }
+}
+
+fn authorized_request(uri: &str) -> Request<Body> {
+    Request::builder()
+        .uri(uri)
+        .header("authorization", format!("Bearer {}", TEST_TOKEN))
+        .body(Body::empty())
+        .unwrap()
 }
 
 #[tokio::test]
@@ -57,12 +72,7 @@ async fn search_city_success() {
 
     let app = create_router(build_state(server.url("")));
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/api/search?query=Toronto")
-                .body(Body::empty())
-                .unwrap(),
-        )
+        .oneshot(authorized_request("/api/search?query=Toronto"))
         .await
         .unwrap();
 
@@ -108,12 +118,7 @@ async fn search_postal_success() {
 
     let app = create_router(build_state(server.url("")));
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/api/search?query=M5V%202T6")
-                .body(Body::empty())
-                .unwrap(),
-        )
+        .oneshot(authorized_request("/api/search?query=M5V%202T6"))
         .await
         .unwrap();
 
@@ -131,12 +136,7 @@ async fn search_postal_success() {
 async fn search_invalid_query() {
     let app = create_router(build_state("https://example.test".to_string()));
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/api/search?query=%20%20")
-                .body(Body::empty())
-                .unwrap(),
-        )
+        .oneshot(authorized_request("/api/search?query=%20%20"))
         .await
         .unwrap();
 
@@ -152,12 +152,7 @@ async fn search_upstream_error_does_not_leak_api_key() {
         Some("super-secret-key".to_string()),
     ));
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/api/search?query=Toronto")
-                .body(Body::empty())
-                .unwrap(),
-        )
+        .oneshot(authorized_request("/api/search?query=Toronto"))
         .await
         .unwrap();
 
@@ -205,12 +200,7 @@ async fn search_falls_back_to_nominatim_without_api_key() {
         None,
     ));
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/api/search?query=Toronto")
-                .body(Body::empty())
-                .unwrap(),
-        )
+        .oneshot(authorized_request("/api/search?query=Toronto"))
         .await
         .unwrap();
 

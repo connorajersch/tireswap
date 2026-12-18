@@ -59,6 +59,11 @@ jobs:
         run: ./scripts/build_backend.sh
 
       - name: Build frontend
+        env:
+          # Vite inlines VITE_API_TOKEN into the bundle at build time. When the
+          # secret is unset the build still succeeds, and the deploy job below
+          # refuses to ship an artifact without a token.
+          VITE_API_TOKEN: ${{ secrets.VITE_API_TOKEN }}
         run: ./scripts/build_frontend.sh
 
       - name: Package release artifact
@@ -84,6 +89,7 @@ jobs:
       VPS_USER: ${{ secrets.VPS_USER }}
       VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
       VPS_SSH_PORT: ${{ secrets.VPS_SSH_PORT }}
+      VITE_API_TOKEN: ${{ secrets.VITE_API_TOKEN }}
 
     steps:
       - name: Check deploy secrets
@@ -91,11 +97,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -n "${VPS_HOST}" && -n "${VPS_USER}" && -n "${VPS_SSH_KEY}" ]]; then
+          if [[ -n "${VPS_HOST}" && -n "${VPS_USER}" && -n "${VPS_SSH_KEY}" && -n "${VITE_API_TOKEN}" ]]; then
             echo "configured=true" >> "$GITHUB_OUTPUT"
           else
             echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::VPS deploy secrets are not configured; skipping deployment."
+            echo "::notice::VPS deploy secrets or VITE_API_TOKEN are not configured; skipping deployment."
           fi
 
       - name: Checkout

@@ -34,6 +34,16 @@ pub struct YearFetch {
     pub fetched_at: String,
 }
 
+/// Public client token metadata. The token hash is intentionally not exposed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientToken {
+    pub id: i64,
+    pub name: String,
+    pub rate_limit_per_minute: i64,
+    pub created_at: String,
+    pub revoked_at: Option<String>,
+}
+
 pub struct Station {
     pub id: i64,
     pub name: String,
@@ -106,6 +116,20 @@ impl Database {
                 switch_to_winter TEXT,
                 PRIMARY KEY (station_id, year),
                 FOREIGN KEY (station_id) REFERENCES stations(id)
+            )",
+            [],
+        )?;
+
+        // Public client tokens. Only the SHA-256 hash of a token is stored;
+        // revoked rows are kept so the audit trail survives.
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS client_tokens (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                token_hash TEXT NOT NULL UNIQUE,
+                rate_limit_per_minute INTEGER NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                revoked_at TEXT
             )",
             [],
         )?;
@@ -460,6 +484,73 @@ impl Database {
         conn.execute("DELETE FROM stations WHERE id = ?1", params![station_id])
     }
 
+    /// Insert a new public client token row and return its id
+    pub fn create_client_token(
+        &self,
+        name: &str,
+        token_hash: &str,
+        rate_limit_per_minute: i64,
+    ) -> Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO client_tokens (name, token_hash, rate_limit_per_minute)
+             VALUES (?1, ?2, ?3)",
+            params![name, token_hash, rate_limit_per_minute],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// Look up an active (non-revoked) client token by hash.
+    /// Returns `(id, rate_limit_per_minute)` or `None`.
+    pub fn find_active_client_token(&self, token_hash: &str) -> Result<Option<(i64, i64)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, rate_limit_per_minute FROM client_tokens
+             WHERE token_hash = ?1 AND revoked_at IS NULL",
+        )?;
+        let mut rows = stmt.query(params![token_hash])?;
+        if let Some(row) = rows.next()? {
+            Ok(Some((row.get(0)?, row.get(1)?)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// List client token metadata in id order. Never returns token hashes.
+    pub fn list_client_tokens(&self) -> Result<Vec<ClientToken>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, rate_limit_per_minute, created_at, revoked_at
+             FROM client_tokens ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(ClientToken {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                rate_limit_per_minute: row.get(2)?,
+                created_at: row.get(3)?,
+                revoked_at: row.get(4)?,
+            })
+        })?;
+
+        let mut result = Vec::new();
+        for token in rows {
+            result.push(token?);
+        }
+        Ok(result)
+    }
+
+    /// Revoke an active client token by name. Returns the number of rows updated
+    /// (0 when the name does not exist or was already revoked).
+    pub fn revoke_client_token(&self, name: &str) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE client_tokens SET revoked_at = datetime('now')
+             WHERE name = ?1 AND revoked_at IS NULL",
+            params![name],
+        )
+    }
+
     /// Execute a custom query
     ///
     /// # Arguments
@@ -732,5 +823,40 @@ mod tests {
             )
             .unwrap();
         assert_eq!(updated, "2023-04-04");
+    }
+
+    #[test]
+    fn test_client_tokens_create_lookup_list_revoke() {
+        let db = Database::new_in_memory().unwrap();
+        db.initialize_schema().unwrap();
+
+        let id = db.create_client_token("web", "hash-web", 30).unwrap();
+        assert!(id > 0);
+
+        // Active lookup returns the limit, stored hash never exposes plaintext.
+        assert_eq!(
+            db.find_active_client_token("hash-web").unwrap(),
+            Some((id, 30))
+        );
+        assert_eq!(db.find_active_client_token("hash-other").unwrap(), None);
+
+        let tokens = db.list_client_tokens().unwrap();
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0].name, "web");
+        assert_eq!(tokens[0].rate_limit_per_minute, 30);
+        assert_eq!(tokens[0].revoked_at, None);
+
+        // Names are unique so revocation by name is unambiguous.
+        assert!(db.create_client_token("web", "hash-web-2", 10).is_err());
+
+        assert_eq!(db.revoke_client_token("web").unwrap(), 1);
+        assert_eq!(db.revoke_client_token("web").unwrap(), 0);
+        assert_eq!(db.revoke_client_token("missing").unwrap(), 0);
+
+        // Revoked tokens stop authenticating immediately but stay listed.
+        assert_eq!(db.find_active_client_token("hash-web").unwrap(), None);
+        let tokens = db.list_client_tokens().unwrap();
+        assert_eq!(tokens.len(), 1);
+        assert!(tokens[0].revoked_at.is_some());
     }
 }

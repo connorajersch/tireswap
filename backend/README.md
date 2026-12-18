@@ -53,6 +53,26 @@ cargo run -- --serve --db-path /path/to/custom.db
 
 Once running, the API will be available at `http://localhost:3000` (or your custom port).
 
+### Client tokens and rate limiting
+
+`GET /health` is public. Every `/api/*` request needs a public client token in the `Authorization: Bearer <token>` header. Tokens are stored as SHA-256 hashes in the SQLite `client_tokens` table, so the plaintext is shown only once when you create it.
+
+```bash
+# Create a token (default limit: 60 requests per minute) and copy the printed value
+cargo run -- --create-token web
+
+# Create a token with a custom per-minute limit
+cargo run -- --create-token staging --token-rate-limit 10
+
+# List tokens (metadata only, never token values)
+cargo run -- --list-tokens
+
+# Revoke a token by name; takes effect on the next request
+cargo run -- --revoke-token web
+```
+
+Requests with a missing, malformed, unknown, or revoked token get `401 Unauthorized`; requests over the token's per-minute budget get `429 Too Many Requests` with a `Retry-After` header. Authenticated responses (including throttled `429`s) include `X-RateLimit-Limit` and `X-RateLimit-Remaining`. The frontend reads its token from `VITE_API_TOKEN` and inlines it at build time; on the VPS, create tokens against the service database with `--db-path /var/lib/tireswap/tireswap.db` (see the root README's production rollout section).
+
 Set a Google geocoding API key for `/api/search`:
 
 ```bash
@@ -69,14 +89,16 @@ export GOOGLE_MAPS_API_KEY=your-key-here
 **Example API Requests:**
 
 ```bash
-# Health check
+# Health check (no token needed)
 curl http://localhost:3000/health
 
 # Get recommendations for Toronto
-curl "http://localhost:3000/api/optimal-dates?latitude=43.7&longitude=-79.4"
+curl -H "Authorization: Bearer $TIRESWAP_TOKEN" \
+  "http://localhost:3000/api/optimal-dates?latitude=43.7&longitude=-79.4"
 
 # Get recommendations for Vancouver using 10 stations
-curl "http://localhost:3000/api/optimal-dates?latitude=49.28&longitude=-123.12&num_stations=10"
+curl -H "Authorization: Bearer $TIRESWAP_TOKEN" \
+  "http://localhost:3000/api/optimal-dates?latitude=49.28&longitude=-123.12&num_stations=10"
 ```
 
 **Test Script:**
@@ -182,6 +204,10 @@ Options:
       --latitude <LATITUDE>          Latitude of the location to analyze
       --longitude <LONGITUDE>        Longitude of the location to analyze
   -n, --num-stations <NUM_STATIONS>  Number of nearest stations to consider for analysis [default: 5]
+      --create-token <NAME>          Create a public client token and print it once
+      --token-rate-limit <N>         Requests per minute for --create-token [default: 60]
+      --list-tokens                  List public client tokens
+      --revoke-token <NAME>          Revoke a public client token by name
   -h, --help                         Print help
 ```
 
@@ -195,6 +221,10 @@ Options:
 - **`--latitude`**: Latitude coordinate of your location (decimal degrees) - **Required** for CLI analysis
 - **`--longitude`**: Longitude coordinate of your location (decimal degrees, negative for western hemisphere) - **Required** for CLI analysis
 - **`-n, --num-stations`**: How many nearby stations to include in the analysis (more stations = broader regional average)
+- **`--create-token`**: Create a named public client token, print the plaintext once, and store only its SHA-256 hash
+- **`--token-rate-limit`**: Per-minute request budget for the token created by `--create-token` (default: 60)
+- **`--list-tokens`**: List token names, limits, creation time, and revocation status
+- **`--revoke-token`**: Revoke an active token by name
 
 ## Database
 
@@ -203,6 +233,7 @@ The tool creates a SQLite database file named `tireswap.db` in the backend direc
 - **yearly_data**: Per-station, per-year tire swap dates computed from daily observations (the source for the aggregates)
 - **year_fetches**: Which station-years have already been downloaded, and when
 - **data**: Latest recommendation aggregate per station (six-year average)
+- **client_tokens**: Public client tokens as SHA-256 hashes with per-minute rate limits and revocation timestamps
 
 To reset the database, simply delete the file and run `--update-db` again:
 
@@ -221,6 +252,7 @@ backend/
 ├── src/
 │   ├── main.rs            # Main entry point, CLI interface, and server setup
 │   ├── api.rs             # REST API routes and handlers
+│   ├── auth.rs            # Public client tokens and per-token rate limiting
 │   ├── aggregator.rs      # Data fetching from Environment Canada API
 │   ├── db.rs              # Database operations and schema (thread-safe)
 │   ├── nearest.rs         # KD-tree spatial search for finding nearest stations

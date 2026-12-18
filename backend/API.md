@@ -4,6 +4,72 @@
 
 The Tire Swap API provides endpoints to get optimal tire swap dates based on weather station data and climate analysis for any location.
 
+## Authentication and Rate Limiting
+
+`GET /health` is public. Every endpoint under `/api/*` requires a public client token:
+
+```
+Authorization: Bearer <token>
+```
+
+There are no user accounts: a token only identifies and limits a client. Tokens are opaque (`ts_` followed by 64 hex characters) and stored in SQLite as SHA-256 hashes, so the plaintext is shown only once, when the token is created.
+
+### Managing tokens
+
+Token commands operate on the database (`--db-path`, default `tireswap.db`) and exit. On the VPS the service database is `/var/lib/tireswap/tireswap.db` (see the root README for the production rollout steps):
+
+```bash
+# Create a token named "web" with the default limit of 60 requests per minute
+cargo run -- --create-token web
+
+# Create a token with a custom per-minute limit
+cargo run -- --create-token staging --token-rate-limit 10
+
+# List tokens (names, limits, created/revoked timestamps; never token values)
+cargo run -- --list-tokens
+
+# Revoke a token by name (effective immediately; the row is kept for audit)
+cargo run -- --revoke-token web
+```
+
+The frontend sends its token from `VITE_API_TOKEN` as a bearer header (see `frontend/src/api/client.ts`).
+
+### Rate limiting
+
+Each token has its own fixed one-minute request budget, set when the token is created. Exceeding it returns `429 Too Many Requests` with a `Retry-After` header (seconds). Successful and throttled responses carry:
+
+| Header | Description |
+|--------|-------------|
+| `X-RateLimit-Limit` | Requests allowed per minute for the token |
+| `X-RateLimit-Remaining` | Requests left in the current window |
+| `Retry-After` | Seconds until the window resets (only on `429`) |
+
+Rate limit counters are in memory, so they reset on restart and are per instance. Failed authentication does not consume budget.
+
+**Missing/invalid token response (`401 Unauthorized`)**, includes `WWW-Authenticate: Bearer`:
+
+```json
+{
+  "error": {
+    "code": "UNAUTHORIZED",
+    "message": "Missing or invalid API token",
+    "details": "Provide 'Authorization: Bearer <token>'. Create a token with: backend --create-token <name>"
+  }
+}
+```
+
+**Over-limit response (`429 Too Many Requests`)**:
+
+```json
+{
+  "error": {
+    "code": "RATE_LIMITED",
+    "message": "Rate limit exceeded",
+    "details": "Token is limited to 60 requests per minute; retry in 23 seconds"
+  }
+}
+```
+
 ## Base URL
 
 When running locally: `http://localhost:3000`
@@ -107,13 +173,16 @@ Get recommended tire swap dates for a specific location based on historical weat
 
 ```bash
 # Toronto, Ontario
-curl "http://localhost:3000/api/optimal-dates?latitude=43.7&longitude=-79.4"
+curl -H "Authorization: Bearer $TIRESWAP_TOKEN" \
+  "http://localhost:3000/api/optimal-dates?latitude=43.7&longitude=-79.4"
 
 # Vancouver, BC (using 10 stations)
-curl "http://localhost:3000/api/optimal-dates?latitude=49.28&longitude=-123.12&num_stations=10"
+curl -H "Authorization: Bearer $TIRESWAP_TOKEN" \
+  "http://localhost:3000/api/optimal-dates?latitude=49.28&longitude=-123.12&num_stations=10"
 
 # Montreal, Quebec
-curl "http://localhost:3000/api/optimal-dates?latitude=45.5&longitude=-73.6"
+curl -H "Authorization: Bearer $TIRESWAP_TOKEN" \
+  "http://localhost:3000/api/optimal-dates?latitude=45.5&longitude=-73.6"
 ```
 
 **Error Response:**
@@ -134,11 +203,15 @@ If an error occurs, the API returns an error response:
 
 - `200 OK`: Successful request
 - `400 Bad Request`: Invalid query parameters
+- `401 Unauthorized`: Missing, malformed, unknown, or revoked bearer token
+- `429 Too Many Requests`: Token's per-minute rate limit exceeded (see `Retry-After`)
 - `500 Internal Server Error`: Server error (e.g., database error, analysis failure)
 
 **Error Codes:**
 
 - `INVALID_QUERY`: Invalid query parameters
+- `UNAUTHORIZED`: Missing or invalid API token
+- `RATE_LIMITED`: Token is over its per-minute request limit
 - `ANALYSIS_FAILED`: Analyzer or data processing failure
 - `INTERNAL_ERROR`: Unexpected internal error
 
@@ -191,10 +264,12 @@ Resolve a city name or Canadian postal code to coordinates and basic location me
 
 ```bash
 # City lookup
-curl "http://localhost:3000/api/search?query=Toronto"
+curl -H "Authorization: Bearer $TIRESWAP_TOKEN" \
+  "http://localhost:3000/api/search?query=Toronto"
 
 # Postal code lookup
-curl "http://localhost:3000/api/search?query=M5V%202T6"
+curl -H "Authorization: Bearer $TIRESWAP_TOKEN" \
+  "http://localhost:3000/api/search?query=M5V%202T6"
 ```
 
 **Error Response:**
@@ -213,12 +288,16 @@ curl "http://localhost:3000/api/search?query=M5V%202T6"
 
 - `200 OK`: Successful request
 - `400 Bad Request`: Invalid query (missing/empty)
+- `401 Unauthorized`: Missing, malformed, unknown, or revoked bearer token
 - `404 Not Found`: No matching location
+- `429 Too Many Requests`: Token's per-minute rate limit exceeded (see `Retry-After`)
 - `502 Bad Gateway`: Upstream geocoder error
 
 **Error Codes:**
 
 - `INVALID_QUERY`: Missing/empty query parameter
+- `UNAUTHORIZED`: Missing or invalid API token
+- `RATE_LIMITED`: Token is over its per-minute request limit
 - `NOT_FOUND`: No results for the query
 - `GEOCODE_FAILED`: Upstream geocoder request failure
 

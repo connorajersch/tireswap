@@ -4,7 +4,8 @@ use std::sync::Arc;
 use backend::aggregator::{Aggregator, UpdateOptions};
 use backend::analyzer::Analyzer;
 use backend::api::{AppState, create_router};
-use backend::db::Database;
+use backend::auth::{DEFAULT_RATE_LIMIT_PER_MINUTE, RateLimiter, generate_token, hash_token};
+use backend::db::{ClientToken, Database};
 
 /// Tire Swap Weather Station Finder
 #[derive(Parser, Debug)]
@@ -44,6 +45,22 @@ struct Args {
     /// Database file path
     #[arg(long, default_value = "tireswap.db")]
     db_path: String,
+
+    /// Create a public client token with this name and print it once
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["list_tokens", "revoke_token"])]
+    create_token: Option<String>,
+
+    /// Requests per minute allowed for a token created with --create-token
+    #[arg(long, value_name = "N", default_value_t = DEFAULT_RATE_LIMIT_PER_MINUTE)]
+    token_rate_limit: u32,
+
+    /// List public client tokens (names, limits, and status; never token values)
+    #[arg(long, conflicts_with_all = ["create_token", "revoke_token"])]
+    list_tokens: bool,
+
+    /// Revoke a public client token by name
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["create_token", "list_tokens"])]
+    revoke_token: Option<String>,
 }
 
 #[tokio::main]
@@ -54,6 +71,37 @@ async fn main() {
     // Initialize database
     let db = Database::new(&args.db_path).unwrap();
     db.initialize_schema().unwrap();
+
+    // Token management commands operate on the database and exit.
+    if let Some(name) = &args.create_token {
+        if let Err(e) = create_token(&db, name, args.token_rate_limit) {
+            eprintln!("Error creating token: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+    if args.list_tokens {
+        if let Err(e) = list_tokens(&db) {
+            eprintln!("Error listing tokens: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let Some(name) = &args.revoke_token {
+        let name = name.trim();
+        match db.revoke_client_token(name) {
+            Ok(1) => println!("Revoked token '{}'.", name),
+            Ok(_) => {
+                eprintln!("Error: no active token named '{}'.", name);
+                std::process::exit(1);
+            }
+            Err(e) => {
+                eprintln!("Error revoking token: {}", e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
 
     // If serve mode is enabled, start the API server
     if args.serve {
@@ -141,6 +189,7 @@ async fn run_server(db: Database, port: u16) {
         google_base_url: "https://maps.googleapis.com".to_string(),
         nominatim_base_url: "https://nominatim.openstreetmap.org".to_string(),
         geocode_api_key,
+        rate_limiter: Arc::new(RateLimiter::new()),
     };
     let app = create_router(state);
 
@@ -160,9 +209,120 @@ async fn run_server(db: Database, port: u16) {
     } else {
         println!("   Geocoding: OpenStreetMap Nominatim (no Google Maps API key set)");
     }
+    println!(
+        "   Auth: Bearer token required on /api/* (manage with --create-token/--list-tokens/--revoke-token)"
+    );
     println!();
 
     axum::serve(listener, app)
         .await
         .expect("Server failed to start");
+}
+
+/// Create a client token, print the plaintext once, and store only its hash.
+fn create_token(db: &Database, name: &str, rate_limit_per_minute: u32) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("token name must not be empty".to_string());
+    }
+    if rate_limit_per_minute == 0 {
+        return Err("rate limit must be at least 1 request per minute".to_string());
+    }
+
+    let token = generate_token()?;
+    db.create_client_token(name, &hash_token(&token), rate_limit_per_minute as i64)
+        .map_err(|e| {
+            let message = e.to_string();
+            if message.contains("UNIQUE") && message.contains("client_tokens.name") {
+                format!("a token named '{}' already exists", name)
+            } else if message.contains("UNIQUE") {
+                "generated token collided with an existing token; retry".to_string()
+            } else {
+                message
+            }
+        })?;
+
+    println!(
+        "Created token '{}' ({} requests/minute).",
+        name, rate_limit_per_minute
+    );
+    println!();
+    println!("  {}", token);
+    println!();
+    println!("Store this value now: only its hash is kept, so it cannot be shown again.");
+    Ok(())
+}
+
+fn list_tokens(db: &Database) -> Result<(), String> {
+    let tokens: Vec<ClientToken> = db.list_client_tokens().map_err(|e| e.to_string())?;
+    if tokens.is_empty() {
+        println!("No client tokens. Create one with: backend --create-token <name>");
+        return Ok(());
+    }
+
+    println!(
+        "{:<4} {:<24} {:>14}  {:<20}  STATUS",
+        "ID", "NAME", "REQUESTS/MIN", "CREATED (UTC)"
+    );
+    for token in tokens {
+        let status = match &token.revoked_at {
+            Some(revoked_at) => format!("revoked {}", revoked_at),
+            None => "active".to_string(),
+        };
+        println!(
+            "{:<4} {:<24} {:>14}  {:<20}  {}",
+            token.id, token.name, token.rate_limit_per_minute, token.created_at, status
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_db() -> Database {
+        let db = Database::new_in_memory().unwrap();
+        db.initialize_schema().unwrap();
+        db
+    }
+
+    #[test]
+    fn create_token_trims_name_and_persists_limit() {
+        let db = test_db();
+        create_token(&db, "  web  ", 5).unwrap();
+
+        let tokens = db.list_client_tokens().unwrap();
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0].name, "web");
+        assert_eq!(tokens[0].rate_limit_per_minute, 5);
+        assert_eq!(tokens[0].revoked_at, None);
+    }
+
+    #[test]
+    fn create_token_rejects_empty_name_and_zero_limit() {
+        let db = test_db();
+        assert!(create_token(&db, "   ", 60).is_err());
+        assert!(create_token(&db, "web", 0).is_err());
+        assert!(db.list_client_tokens().unwrap().is_empty());
+    }
+
+    #[test]
+    fn create_token_duplicate_name_returns_friendly_error() {
+        let db = test_db();
+        create_token(&db, "web", 60).unwrap();
+        let err = create_token(&db, " web ", 60).unwrap_err();
+        assert!(
+            err.contains("a token named 'web' already exists"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn list_tokens_handles_empty_and_populated_databases() {
+        let db = test_db();
+        list_tokens(&db).unwrap();
+        create_token(&db, "web", 60).unwrap();
+        list_tokens(&db).unwrap();
+    }
 }
