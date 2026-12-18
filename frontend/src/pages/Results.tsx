@@ -1,199 +1,302 @@
-import { useEffect, useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Navigate, useSearchParams } from "react-router-dom";
+import { type OptimalDatesResponse, getOptimalDates } from "../api/client";
+import { errorMessage } from "../api/errors";
+import Reminders from "../components/Reminders";
+import WhyTheseDates from "../components/WhyTheseDates";
 import {
-  ApiError,
-  OptimalDatesResponse,
-  OutlierSummary,
-  getOptimalDates,
-} from "../api/client";
+  type Season,
+  dayOffset,
+  daysUntil,
+  formatDay,
+  makeSeason,
+  parseDay,
+} from "../lib/dates";
+import { type Place, cityOf, placeFromParams, provinceOf } from "../lib/place";
+import { TYPICAL_SEASON } from "../lib/wheel";
+import { useShell, useWheelState } from "../lib/wheelContext";
 
-type ResultStatus = "idle" | "loading" | "success" | "error";
+type Load =
+  | { status: "loading" }
+  | { status: "error"; message: string }
+  | { status: "ready"; data: OptimalDatesResponse };
 
-const readApiErrorMessage = (error: ApiError): string => {
-  if (typeof error.details === "string" && error.details.trim().length > 0) {
-    return error.details;
-  }
-
-  if (error.details && typeof error.details === "object") {
-    const details = error.details as { error?: { message?: string } };
-    const message = details.error?.message;
-    if (message) {
-      return message;
-    }
-  }
-
-  return error.message;
+type OddYear = {
+  day: number;
+  year: number;
+  season: "summer" | "winter";
+  deviation: number;
+  stations: number;
 };
 
-const formatDistance = (value: number | null): string =>
-  value === null ? "N/A" : `${value.toFixed(1)} km`;
+const plural = (count: number, noun: string): string =>
+  `${count} ${noun}${count === 1 ? "" : "s"}`;
 
-const formatPercent = (value: number): string => `${value.toFixed(0)}%`;
-const formatYears = (value: number | null): string =>
-  value === null ? "N/A" : value.toFixed(1);
+const inDays = (days: number): string =>
+  days === 0 ? "today" : days === 1 ? "tomorrow" : `in ${days} days`;
 
-const describeOutlier = (outlier: OutlierSummary): string => {
-  const season = outlier.season === "summer" ? "summer" : "winter";
-  const days = Math.abs(outlier.deviation_days);
-  const direction = outlier.deviation_days >= 0 ? "later" : "earlier";
-  return `${outlier.year} switch to ${season} was ${days} day${days === 1 ? "" : "s"} ${direction} (${outlier.date})`;
+const oddYearsOf = (data: OptimalDatesResponse): OddYear[] =>
+  data.quality.outliers.flatMap((outlier) => {
+    const day = parseDay(outlier.date);
+    return day === null
+      ? []
+      : [
+          {
+            day,
+            year: outlier.year,
+            season: outlier.season,
+            deviation: outlier.deviation_days,
+            stations: outlier.stations_affected,
+          },
+        ];
+  });
+
+const sidewallText = (place: Place, data: OptimalDatesResponse): string => {
+  const north = `${Math.abs(place.lat).toFixed(2)}${place.lat < 0 ? "S" : "N"}`;
+  const west = `${Math.abs(place.lon).toFixed(2)}${place.lon < 0 ? "W" : "E"}`;
+  const years = data.quality.data_years.avg_span_years;
+  return [
+    place.label.replace(",", "").toUpperCase(),
+    `${north} ${west}`,
+    plural(data.stations.returned, "STATION").toUpperCase(),
+    ...(years === null ? [] : [`${years.toFixed(1)} YEARS`]),
+    "SWAP AT 7 DEGREES",
+  ].join("   ");
 };
+
+const statusLine = (
+  day: number,
+  today: number,
+  season: Season,
+  oddYears: OddYear[],
+  stations: number,
+): string => {
+  if (day === season.summer) {
+    return "Swap day. Put the summers on.";
+  }
+  if (day === season.winter) {
+    return "Swap day. Put the winters on.";
+  }
+  const odd = oddYears.find((year) => year.day === day);
+  if (odd) {
+    const upTo = odd.stations > 1 ? "up to " : "";
+    const when = odd.deviation < 0 ? "early" : "late";
+    const swap = odd.season === "summer" ? "spring" : "fall";
+    return `${odd.stations} of ${stations} stations had their ${swap} swap ${upTo}${plural(Math.abs(odd.deviation), "day")} ${when} in ${odd.year}. We left it out.`;
+  }
+  const summer = day > season.summer && day < season.winter;
+  const length = season.winter - season.summer;
+  if (day === today && length < 60) {
+    return summer
+      ? `Today: summer tires, but only for ${plural(daysUntil(day, season.winter), "more day")}.`
+      : `Today: winter tires. Summer lasts just ${plural(length, "day")} here.`;
+  }
+  const tires = summer ? "summer" : "winter";
+  const left = daysUntil(day, summer ? season.winter : season.summer);
+  const sentence = `${tires} tires, ${plural(left, "day")} until you swap.`;
+  return day === today
+    ? `Today: ${sentence}`
+    : sentence.charAt(0).toUpperCase() + sentence.slice(1);
+};
+
+/** The date under the pointer. Split out because it re-renders as the tire turns. */
+const DateHeadline = ({
+  season,
+  oddYears,
+  stations,
+  fallback,
+}: {
+  season: Season | null;
+  oddYears: OddYear[];
+  stations: number;
+  fallback: string;
+}) => {
+  const { wheel } = useShell();
+  const { day } = useWheelState();
+  return (
+    <>
+      <h1>{formatDay(day)}</h1>
+      <p className="status">
+        {season ? statusLine(day, wheel.today, season, oddYears, stations) : fallback}
+      </p>
+    </>
+  );
+};
+
+const DateCard = ({
+  tires,
+  day,
+  today,
+  onSpin,
+}: {
+  tires: "summer" | "winter";
+  day: number | null;
+  today: number;
+  onSpin: (day: number) => void;
+}) => (
+  <button
+    type="button"
+    className={`date-card date-card-${tires}`}
+    disabled={day === null}
+    onClick={() => day !== null && onSpin(day)}
+  >
+    <span>{tires === "summer" ? "Summers on" : "Winters on"}</span>
+    <strong>{day === null ? "No date" : formatDay(day)}</strong>
+    <small>{day === null ? "Not enough data" : inDays(daysUntil(today, day))}</small>
+  </button>
+);
 
 const Results = () => {
   const [searchParams] = useSearchParams();
-  const [status, setStatus] = useState<ResultStatus>("idle");
-  const [errorMessage, setErrorMessage] = useState("");
-  const [data, setData] = useState<OptimalDatesResponse | null>(null);
-
-  const locationLabel = searchParams.get("location") ?? "your location";
-  const postalCode = searchParams.get("postalCode");
-  const dataId = searchParams.get("data_id") ?? undefined;
-  const latitudeRaw = searchParams.get("latitude");
-  const longitudeRaw = searchParams.get("longitude");
-
-  const coordinates = useMemo(() => {
-    if (!latitudeRaw || !longitudeRaw) {
-      return null;
-    }
-
-    const latitude = Number(latitudeRaw);
-    const longitude = Number(longitudeRaw);
-    if (Number.isNaN(latitude) || Number.isNaN(longitude)) {
-      return null;
-    }
-
-    return { latitude, longitude };
-  }, [latitudeRaw, longitudeRaw]);
+  const query = searchParams.toString();
+  const place = useMemo(() => placeFromParams(new URLSearchParams(query)), [query]);
+  const { wheel, setPlace } = useShell();
+  const [load, setLoad] = useState<Load>({ status: "loading" });
+  const [attempt, setAttempt] = useState(0);
+  const [reminding, setReminding] = useState(false);
+  const whyRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
-    const load = async () => {
-      if (!coordinates) {
-        setStatus("error");
-        setErrorMessage("Missing coordinates. Please search for a location first.");
-        setData(null);
-        return;
-      }
-
-      setStatus("loading");
-      setErrorMessage("");
-      setData(null);
-
-      try {
-        const response = await getOptimalDates(
-          coordinates.latitude,
-          coordinates.longitude,
-          { dataId },
-        );
-        setData(response);
-        setStatus("success");
-      } catch (error) {
-        const fallbackMessage = "Failed to load recommendation results.";
-        const nextError =
-          error instanceof ApiError
-            ? readApiErrorMessage(error)
-            : error instanceof Error
-              ? error.message
-              : fallbackMessage;
-        setErrorMessage(nextError);
-        setStatus("error");
-      }
+    if (!place) {
+      return undefined;
+    }
+    let cancelled = false;
+    setPlace(place);
+    setLoad({ status: "loading" });
+    setReminding(false);
+    wheel.spinTo(wheel.today, { turns: 1, milliseconds: 2400 });
+    getOptimalDates(place.lat, place.lon, { dataId: place.dataId ?? undefined }).then(
+      (data) => {
+        if (!cancelled) {
+          setLoad({ status: "ready", data });
+        }
+      },
+      (error: unknown) => {
+        if (!cancelled) {
+          const message = errorMessage(error, "Failed to load your dates.");
+          setLoad({ status: "error", message });
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
     };
+  }, [place, attempt, wheel, setPlace]);
 
-    void load();
-  }, [coordinates, dataId]);
+  const data = load.status === "ready" ? load.data : null;
+  const summer = parseDay(data?.switch_to_summer);
+  const winter = parseDay(data?.switch_to_winter);
+  const season = useMemo(() => makeSeason(summer, winter), [summer, winter]);
+  const oddYears = useMemo(() => (data ? oddYearsOf(data) : []), [data]);
+
+  useEffect(() => {
+    if (place) {
+      document.title = season
+        ? `${formatDay(season.summer)} and ${formatDay(season.winter)} in ${place.label} | TireSwap`
+        : `${place.label} | TireSwap`;
+    }
+    wheel.setSubject(
+      place && data && season
+        ? {
+            season,
+            named: true,
+            flags: oddYears.map(({ day, year }) => ({ day, year })),
+            sidewall: sidewallText(place, data),
+          }
+        : { season: TYPICAL_SEASON, named: false, flags: [], sidewall: "" },
+    );
+  }, [wheel, place, data, season, oddYears]);
+
+  if (!place) {
+    return <Navigate to="/" replace />;
+  }
+
+  // Snap to the nearest swap date already on screen rather than a full turn away.
+  const spinTo = (day: number) => {
+    if (dayOffset(wheel.getSnapshot().day, day) !== 0) {
+      wheel.spinTo(day);
+    }
+  };
 
   return (
-    <section className="page">
-      <h1>Recommendation results</h1>
-      <p className="muted">
-        Based on historical climate data near <strong>{locationLabel}</strong>
-        {postalCode ? ` (${postalCode})` : ""}.
-      </p>
-
-      {status === "loading" && (
-        <div className="status-card" aria-live="polite">
-          Calculating optimal switch dates...
-        </div>
-      )}
-
-      {status === "error" && (
-        <div className="status-card status-card-error" role="alert">
-          <p>{errorMessage}</p>
-          <Link className="back-link" to="/">
-            Back to search
-          </Link>
-        </div>
-      )}
-
-      {status === "success" && data && (
-        <div className="results-layout">
-          <section className="result-hero">
-            <div className="result-pill">
-              <span className="result-pill-label">Switch to summer</span>
-              <strong>{data.switch_to_summer ?? "No recommendation"}</strong>
-            </div>
-            <div className="result-pill">
-              <span className="result-pill-label">Switch to winter</span>
-              <strong>{data.switch_to_winter ?? "No recommendation"}</strong>
-            </div>
-          </section>
-
-          {data.quality.outliers.length > 0 && (
-            <p className="muted outlier-note">
-              Typical dates exclude {data.quality.outliers.length} outlier year
-              {data.quality.outliers.length === 1 ? "" : "s"}:{" "}
-              {data.quality.outliers.map(describeOutlier).join("; ")}.
-            </p>
+    <>
+      <section className="hero swap">
+        <p className="place">
+          {place.postalCode ? `${place.postalCode}, ${place.label}` : place.label}
+        </p>
+        <DateHeadline
+          season={season}
+          oddYears={oddYears}
+          stations={data?.stations.returned ?? 0}
+          fallback={
+            load.status === "loading"
+              ? "Checking the stations..."
+              : load.status === "error"
+                ? load.message
+                : `There isn't enough weather data near ${cityOf(place)} for both dates.`
+          }
+        />
+        {data && (
+          <div className="date-cards">
+            <DateCard tires="winter" day={winter} today={wheel.today} onSpin={spinTo} />
+            <DateCard tires="summer" day={summer} today={wheel.today} onSpin={spinTo} />
+          </div>
+        )}
+        {season && reminding && (
+          <Reminders
+            season={season}
+            city={cityOf(place)}
+            today={wheel.today}
+            onClose={() => setReminding(false)}
+          />
+        )}
+        <div className="swap-actions">
+          {load.status === "error" ? (
+            <button
+              type="button"
+              className="primary"
+              onClick={() => setAttempt(attempt + 1)}
+            >
+              Try again
+            </button>
+          ) : (
+            <button type="button" className="primary" onClick={() => spinTo(wheel.today)}>
+              Today
+            </button>
           )}
-
-          <section className="result-card">
-            <h2>Station coverage</h2>
-            <div className="metrics-grid">
-              <div>
-                <span className="metric-label">Stations analyzed</span>
-                <strong>{data.stations_analyzed}</strong>
-              </div>
-              <div>
-                <span className="metric-label">Distance range</span>
-                <strong>
-                  {formatDistance(data.stations.distance_km.min)} -{" "}
-                  {formatDistance(data.stations.distance_km.max)}
-                </strong>
-              </div>
-              <div>
-                <span className="metric-label">Summer coverage</span>
-                <strong>{formatPercent(data.quality.summer.coverage_pct)}</strong>
-              </div>
-              <div>
-                <span className="metric-label">Winter coverage</span>
-                <strong>{formatPercent(data.quality.winter.coverage_pct)}</strong>
-              </div>
-              <div>
-                <span className="metric-label">Data years (avg)</span>
-                <strong>{formatYears(data.quality.data_years.avg_span_years)}</strong>
-              </div>
-            </div>
-          </section>
-
-          <section className="result-card">
-            <h2>Nearest stations</h2>
-            <ul className="station-list">
-              {data.stations.list.map((station) => (
-                <li key={station.id}>
-                  <span>{station.name}</span>
-                  <span>{formatDistance(station.distance_km)}</span>
-                </li>
-              ))}
-            </ul>
-            <div className="actions-row">
-              <Link className="back-link" to="/">
-                Search another location
-              </Link>
-            </div>
-          </section>
+          {season && (
+            <button
+              type="button"
+              aria-expanded={reminding}
+              onClick={() => setReminding(!reminding)}
+            >
+              Remind me
+            </button>
+          )}
+          {data && (
+            <button
+              type="button"
+              onClick={() => {
+                setReminding(false);
+                whyRef.current?.scrollIntoView({
+                  behavior: wheel.reducedMotion ? "auto" : "smooth",
+                });
+              }}
+            >
+              Why these dates?
+            </button>
+          )}
         </div>
+      </section>
+      {data && (
+        <WhyTheseDates
+          ref={whyRef}
+          city={cityOf(place)}
+          province={provinceOf(place)}
+          data={data}
+        />
       )}
-    </section>
+    </>
   );
 };
 

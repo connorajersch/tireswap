@@ -5,6 +5,8 @@ export { ApiError };
 export type {
   DataYearsSummary,
   DistanceSummary,
+  IndexEntry,
+  MapData,
   OptimalDatesResponse,
   OutlierSummary,
   SearchApiResponse,

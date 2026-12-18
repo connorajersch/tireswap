@@ -6,11 +6,12 @@
 //! Output layout (written under `frontend/public/data` in CI):
 //! - `locations.json`  index the browser searches (cities, provinces, FSA codes, coordinates)
 //! - `r/<id>.json`     one `OptimalDatesResponse` per location, same JSON shape as the API
+//! - `map.json`        swap days for every hexagon tile on the Explore Canada map
 //!
 //! Everything is read-only at runtime: the browser fetches static files, so there is no
 //! server, no database and no per-request geocoding cost.
 
-use crate::analyzer::Analyzer;
+use crate::analyzer::{Analyzer, parse_date_to_day_of_year};
 use crate::api::OptimalDatesResponse;
 use crate::db::Database;
 use serde::{Deserialize, Serialize};
@@ -18,7 +19,18 @@ use std::fs;
 use std::path::Path;
 
 /// Version of the generated index schema; bump when the shape changes.
-pub const INDEX_VERSION: u32 = 1;
+///
+/// Version 2 added `summer_day` and `winter_day`, so the map and the search box can use
+/// the swap dates without fetching one file per location.
+pub const INDEX_VERSION: u32 = 2;
+
+/// Version of the generated map schema; bump when the shape changes.
+pub const MAP_VERSION: u32 = 1;
+
+/// Map space the tiles were laid out in (see `scripts/build_map_tiles.mjs`).
+const MAP_WIDTH: u32 = 1000;
+const MAP_HEIGHT: u32 = 860;
+const MAP_TILE_SIZE: f64 = 9.6;
 
 /// A location parsed from the committed locations CSV.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -44,12 +56,35 @@ pub struct IndexEntry {
     pub lat: f64,
     pub lon: f64,
     pub population: u32,
+    /// Day of the (non-leap) year to switch to summer tires, 1 to 365.
+    pub summer_day: Option<u32>,
+    /// Day of the (non-leap) year to switch to winter tires, 1 to 365.
+    pub winter_day: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
 struct LocationIndexFile {
     version: u32,
     locations: Vec<IndexEntry>,
+}
+
+/// A map tile parsed from the committed tiles CSV.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct TileInput {
+    pub x: u32,
+    pub y: u32,
+    pub lat: f64,
+    pub lon: f64,
+}
+
+#[derive(Debug, Serialize)]
+struct MapFile {
+    version: u32,
+    width: u32,
+    height: u32,
+    tile_size: f64,
+    /// `[x, y, summer_day, winter_day]` per tile; arrays keep the file small.
+    tiles: Vec<(u32, u32, Option<u32>, Option<u32>)>,
 }
 
 /// Counters describing a precompute run.
@@ -166,6 +201,8 @@ pub fn run(
             .analyze(loc.lat, loc.lon, num_stations)
             .map_err(|e| format!("analysis failed for '{}': {e}", loc.id))?;
         let response = OptimalDatesResponse::from(recommendation);
+        let summer_day = day_of_year(response.switch_to_summer.as_deref());
+        let winter_day = day_of_year(response.switch_to_winter.as_deref());
 
         if response.switch_to_summer.is_none() && response.switch_to_winter.is_none() {
             stats.without_station_data += 1;
@@ -193,6 +230,8 @@ pub fn run(
             lat: loc.lat,
             lon: loc.lon,
             population: loc.population,
+            summer_day,
+            winter_day,
         });
 
         if (index + 1) % 500 == 0 {
@@ -211,6 +250,75 @@ pub fn run(
         .map_err(|e| format!("failed to write {}: {e}", index_path.display()))?;
 
     Ok(stats)
+}
+
+fn day_of_year(date: Option<&str>) -> Option<u32> {
+    date.and_then(parse_date_to_day_of_year)
+}
+
+/// Parse and validate the map tiles CSV content.
+pub fn parse_tiles(contents: &str) -> Result<Vec<TileInput>, String> {
+    let mut rdr = csv::ReaderBuilder::new()
+        .trim(csv::Trim::All)
+        .from_reader(contents.as_bytes());
+    let mut tiles = Vec::new();
+    for (line, record) in rdr.deserialize::<TileInput>().enumerate() {
+        let tile = record.map_err(|e| format!("map tiles CSV row {}: {e}", line + 2))?;
+        if !(-90.0..=90.0).contains(&tile.lat) || !(-180.0..=180.0).contains(&tile.lon) {
+            return Err(format!(
+                "map tiles CSV row {}: coordinates ({}, {}) out of range",
+                line + 2,
+                tile.lat,
+                tile.lon
+            ));
+        }
+        tiles.push(tile);
+    }
+    if tiles.is_empty() {
+        return Err("map tiles CSV contains no rows".to_string());
+    }
+    Ok(tiles)
+}
+
+/// Analyze every map tile and write `map.json`. Returns the number of tiles written.
+pub fn run_map(
+    db: &Database,
+    tiles_path: &Path,
+    out_dir: &Path,
+    num_stations: usize,
+) -> Result<usize, String> {
+    let contents = fs::read_to_string(tiles_path)
+        .map_err(|e| format!("failed to read map tiles CSV {}: {e}", tiles_path.display()))?;
+    let inputs = parse_tiles(&contents)?;
+    let analyzer = Analyzer::new(db).map_err(|e| format!("failed to create analyzer: {e}"))?;
+
+    let mut tiles = Vec::with_capacity(inputs.len());
+    for tile in &inputs {
+        let recommendation = analyzer
+            .analyze(tile.lat, tile.lon, num_stations)
+            .map_err(|e| format!("analysis failed for tile {},{}: {e}", tile.x, tile.y))?;
+        tiles.push((
+            tile.x,
+            tile.y,
+            day_of_year(recommendation.switch_to_summer.as_deref()),
+            day_of_year(recommendation.switch_to_winter.as_deref()),
+        ));
+    }
+
+    let written = tiles.len();
+    let json = serde_json::to_string(&MapFile {
+        version: MAP_VERSION,
+        width: MAP_WIDTH,
+        height: MAP_HEIGHT,
+        tile_size: MAP_TILE_SIZE,
+        tiles,
+    })
+    .map_err(|e| format!("failed to serialize map tiles: {e}"))?;
+    fs::create_dir_all(out_dir)
+        .map_err(|e| format!("failed to create {}: {e}", out_dir.display()))?;
+    let path = out_dir.join("map.json");
+    fs::write(&path, json).map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+    Ok(written)
 }
 
 #[cfg(test)]
@@ -298,5 +406,52 @@ mod tests {
         assert!(out_dir.join("r/f-k1a.json").exists());
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn index_and_map_carry_swap_days() {
+        let db = Database::new_in_memory().unwrap();
+        db.initialize_schema().unwrap();
+        db.insert_station(1, &"OTTAWA".to_string(), -75.7, 45.4, None, None)
+            .unwrap();
+        db.upsert_data(1, 2026, Some("2023-04-24"), Some("2023-10-28"), None)
+            .unwrap();
+
+        let dir = temp_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let csv_path = dir.join("locations.csv");
+        fs::write(&csv_path, SAMPLE_CSV).unwrap();
+        let tiles_path = dir.join("map_tiles.csv");
+        fs::write(&tiles_path, "x,y,lat,lon\n100,200,45.4,-75.7\n").unwrap();
+        let out_dir = dir.join("data");
+
+        run(&db, &csv_path, &out_dir, 5).unwrap();
+        assert_eq!(run_map(&db, &tiles_path, &out_dir, 5).unwrap(), 1);
+
+        let read = |name: &str| -> serde_json::Value {
+            serde_json::from_str(&fs::read_to_string(out_dir.join(name)).unwrap()).unwrap()
+        };
+        let index = read("locations.json");
+        assert_eq!(index["locations"][0]["summer_day"], 114);
+        assert_eq!(index["locations"][0]["winter_day"], 301);
+        let map = read("map.json");
+        assert_eq!(map["version"], MAP_VERSION);
+        assert_eq!(map["tiles"], serde_json::json!([[100, 200, 114, 301]]));
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_bad_map_tiles() {
+        assert!(
+            parse_tiles("x,y,lat,lon\n1,2,95.0,-75.0\n")
+                .unwrap_err()
+                .contains("out of range")
+        );
+        assert!(
+            parse_tiles("x,y,lat,lon\n")
+                .unwrap_err()
+                .contains("no rows")
+        );
     }
 }

@@ -48,6 +48,10 @@ struct Args {
     #[arg(long, value_name = "PATH", default_value = "backend/data/locations.csv")]
     locations: String,
 
+    /// Map tiles CSV used by --precompute
+    #[arg(long, value_name = "PATH", default_value = "backend/data/map_tiles.csv")]
+    map_tiles: String,
+
     /// Port to run the API server on
     #[arg(long, default_value = "3000")]
     port: u16,
@@ -129,6 +133,18 @@ async fn main() {
             }
             Err(e) => {
                 eprintln!("Error generating static data: {}", e);
+                std::process::exit(1);
+            }
+        }
+        match precompute::run_map(
+            &db,
+            Path::new(&args.map_tiles),
+            Path::new(out_dir),
+            args.num_stations,
+        ) {
+            Ok(tiles) => println!("Precomputed {} map tiles into {}", tiles, out_dir),
+            Err(e) => {
+                eprintln!("Error generating map data: {}", e);
                 std::process::exit(1);
             }
         }
