@@ -1,177 +1,108 @@
-# TireSwap 🚗❄️
+# TireSwap
 
-A smart web service that helps Canadian drivers determine the optimal dates to switch between summer and winter tires based on decades of historical weather data.
+TireSwap recommends when to swap between summer and winter tires for any Canadian city or postal code. It uses daily temperature records from Environment and Climate Change Canada (ECCC) climate stations. The site runs as static files on GitHub Pages, so there is no server, account, or API key at runtime.
 
-## Why TireSwap?
+Live site: https://connorajersch.github.io/tireswap/
 
-Every year, Canadian drivers face the same question: when should I switch my tires? Switch too early and you waste money on unnecessary wear. Switch too late and you risk your safety on icy roads—and potential fines in provinces with mandatory winter tire regulations.
+## How the dates are picked
 
-TireSwap solves this problem by analyzing years of historical weather patterns from your specific location to provide data-driven recommendations. No more guessing, no more relying on arbitrary calendar dates. Just smart, localized advice based on real climate trends.
+Winter tires are meant for temperatures below 7°C. For each station and year, TireSwap computes two dates from the daily mean temperature:
 
-## What We Use
+- Spring: the day after the last spring day (day 180 or earlier) where the trailing 7-day mean is below 7°C. Days with fewer than 5 observed temperatures in the window are ignored.
+- Fall: the first fall day (day 182 or later) where the trailing 7-day mean is below 7°C.
 
-Winter tires are engineered to perform better below 7°C, while summer tires excel above that threshold. TireSwap analyzes:
+A 7-day mean is used so that one cold day does not move a year's date. After that, per-station results are cleaned up and averaged:
 
-- **Temperature Patterns**: When does your area consistently cross the 7°C threshold?
-- **Multi-Year Trends**: Statistical analysis across recent years of data for reliable predictions
-- **Local Climate Stations**: Uses the nearest weather stations for local results
+- Yearly dates more than 21 days from the station's median are dropped when at least 4 years exist and at least 3 remain.
+- The station's typical date is the mean of the remaining years.
+- Nearby stations are combined with a weight of 1 / (distance in km + 25). The closest station matters most, but a single very close station does not take over.
+- The weighted day-of-year is rounded to the nearest day.
 
-## How It Works
+The results page shows the stations used, the distance range, how many stations and years had data for each season, and any years excluded as outliers.
 
-1. **Find Your Location**: Enter your city or postal code
-2. **Get Personalized Dates**: Receive optimal switch dates based on historical data from nearby climate stations
-3. **Plan Ahead**: Schedule your tire appointments with confidence, knowing you're making a data-informed decision
+## What the site does
 
-## Project Components
+- Search by city name or postal code (full code or first three characters).
+- View the summer and winter dates on a tire that turns once per year. The tire keeps its position between pages.
+- Read "Why these dates" for the stations, years, and data behind a recommendation. For Quebec and B.C. the page also shows the provincial winter tire rule with a link to the government page.
+- Add either date to Google Calendar or download an .ics file.
+- Open Explore Canada to see the whole country colored by swap date for a chosen day, play through the year, and see which places are swapping that week. This page is only available in the static build.
 
-TireSwap consists of two main components:
+## Data sources
 
-- **Backend**: Data aggregation, analysis engine, and REST API (see [backend/README.md](backend/README.md))
-- **Frontend**: React + Vite user interface scaffold (see [frontend/README.md](frontend/README.md))
+- Weather observations: ECCC daily climate data, fetched with one request per station-year. The analysis window is the current year plus the five prior years, using about 950 active Canadian stations with at least five years of records.
+- Locations: [GeoNames](https://www.geonames.org/) (CC BY 4.0). `backend/data/locations.csv` has 1,636 cities and 1,651 postal code FSAs. `scripts/build_locations.py` regenerates it from the GeoNames downloads.
+- Map tiles: [Natural Earth](https://www.naturalearthdata.com/) (public domain). `backend/data/map_tiles.csv` has 1,506 tiles. `scripts/build_map_tiles.mjs` regenerates it.
 
-## Data Sources
-
-TireSwap uses official data from:
-- [Government of Canada Climate Data API](https://api.weather.gc.ca/)
-- Historical weather observations from Environment and Climate Change Canada
-
-Location search data (Canadian city names, province codes and postal-code FSA centroids) comes from [GeoNames](https://www.geonames.org/) (CC BY 4.0): the Canadian postal code extract (`zip/CA.zip`) and the Canadian gazetteer extract (`dump/CA.zip`). `scripts/build_locations.py` regenerates `backend/data/locations.csv` from those downloads.
-
-All weather data is freely available and publicly accessible, ensuring transparency and reproducibility.
-
-## Getting Started
-
-This project is organized as a monorepo:
+## Project layout
 
 ```
 tireswap/
-├── backend/     # Data processing and API server
-├── frontend/    # Web application
-└── README.md    # This file
+├── backend/     # Rust: data collection, analyzer, API server, static bundle generator
+├── frontend/    # React 18 + Vite + TypeScript UI
+├── scripts/     # Build, local debug, and data generation scripts
+├── Makefile
+└── .github/workflows/
 ```
 
-For setup and development instructions, see the README in each component directory.
+Component docs: [backend/README.md](backend/README.md), [backend/API.md](backend/API.md), [frontend/README.md](frontend/README.md).
 
-### Frontend Quickstart
+## How the site is built
 
-```bash
-cd frontend
-npm install
-npm run dev
-```
+`.github/workflows/deploy-pages.yml` builds and deploys the live site. It runs on pushes to `main`, on the first of each month (to roll the six-year window forward), and on manual dispatch. The build:
 
-Create a `frontend/.env.local` file with:
+1. Compiles the Rust backend, which is used at build time only.
+2. Refreshes the SQLite climate database with `--update-db`. The database is cached between runs, so only new data is downloaded.
+3. Runs `--precompute frontend/public/data`, which analyzes all 3,287 locations and writes `locations.json`, `map.json`, and `r/<id>.json` (one file per location).
+4. Builds the frontend with `VITE_DATA_MODE=static` and the `/tireswap/` base path.
+5. Deploys `frontend/dist` to GitHub Pages.
 
-```bash
-VITE_API_BASE_URL=http://localhost:8080
-VITE_API_TOKEN=replace-me
-```
+One-time setup: in the repository Settings, open Pages and set Source to GitHub Actions.
 
-`VITE_API_TOKEN` is a public client token created against the backend database:
-
-```bash
-cd backend
-cargo run -- --create-token web   # prints the token once; paste it into VITE_API_TOKEN
-```
-
-## Build, Deploy, and Local Debug Tooling
-
-The repository includes script-first tooling for local debug and VPS deployment:
-
-```bash
-# build backend + frontend production artifacts
-make build
-
-# package a release tarball into dist/
-make package RELEASE=20260305153000
-
-# deploy on a VPS (run on the VPS host)
-make deploy RELEASE=20260305153000
-
-# rollback on a VPS (run on the VPS host)
-make rollback RELEASE=20260304120000
-
-# run backend + frontend together for local debugging
-make debug
-```
-
-Script entrypoints:
-
-- `scripts/build_backend.sh`
-- `scripts/build_frontend.sh`
-- `scripts/package_release.sh <release_id>`
-- `scripts/deploy_vps.sh <release_id>`
-- `scripts/rollback_vps.sh <release_id>`
-- `scripts/debug_local.sh [--update-db-first]`
-
-Deployment templates are in `deploy/systemd/` and `deploy/nginx/`.
-
-### GitHub Actions CI/CD
-
-`.github/workflows/ci-deploy.yml` runs tests/build/package on `main` and can deploy to a VPS over SSH.
-
-Set these repository secrets to enable deployment:
-
-- `VPS_HOST`
-- `VPS_USER`
-- `VPS_SSH_KEY`
-- `VPS_SSH_PORT` (optional, defaults to `22`)
-- `VITE_API_TOKEN` (public client token inlined into the frontend bundle at build time; deploy is skipped without it)
-
-### Static hosting on GitHub Pages (no backend)
-
-The whole site can run as static files on GitHub Pages: the Rust analyzer runs at **build time** and the frontend reads precomputed JSON. No API server, no token, no geocoding quota and no per-request cost.
-
-How it works:
-
-1. `backend/data/locations.csv` lists every Canadian FSA (3-character postal code area) plus populated places with population >= 1,000 (or an administrative seat), with coordinates from GeoNames.
-2. `backend --precompute <dir>` runs the same analyzer used by `/api/optimal-dates` once per location and writes `locations.json` (search index, with each place's swap days) plus `r/<id>.json` (one recommendation per location). It also analyzes the 1,506 tiles in `backend/data/map_tiles.csv` and writes `map.json` for the Explore Canada page. 3,287 locations take about 0.5 seconds and the bundle is ~3 MB (~450 bytes gzipped per result).
-3. The frontend picks its data source from `VITE_DATA_MODE` (`static` or `api`). It defaults to `static` when `VITE_API_BASE_URL` is unset, and `static` search resolves cities and postal codes entirely in the browser.
-
-Local preview:
+### Local static build
 
 ```bash
 make static-data      # precompute frontend/public/data from backend/tireswap.db
-make static-build     # VITE_BASE_PATH=/tireswap npm run build (plus 404.html fallback)
+make static-build     # precompute and build with the /tireswap/ base path
 ```
 
-`.github/workflows/deploy-pages.yml` builds the Rust tool, refreshes the climate DB (`--update-db`, cached between runs), precomputes the data bundle, builds the frontend with the Pages base path, and deploys `frontend/dist`. It runs on pushes to `main`, monthly on a schedule (so the six-year data window rolls forward), and on manual dispatch.
-
-One-time setup: in the repository Settings -> Pages, set **Source** to **GitHub Actions**.
-
-### Client tokens in production
-
-`/api/*` requires a bearer token; `/health` stays public. Create the production token against the service database (the database lives at `/var/lib/tireswap/tireswap.db` per the systemd unit):
+An incremental `--update-db` does not recompute switch dates for years it already has, so after a methodology change run a full refresh before comparing a local build to the live site:
 
 ```bash
-sudo -u tireswap /opt/tireswap/current/backend/bin/tireswap-backend \
-  --db-path /var/lib/tireswap/tireswap.db --create-token web
+cargo run --release --manifest-path backend/Cargo.toml -- --db-path backend/tireswap.db --update-db --full-refresh
 ```
 
-Copy the printed token into the `VITE_API_TOKEN` GitHub Actions secret (or export it before running `./scripts/build_frontend.sh` for a manual build), then redeploy. Vite inlines the value at build time: to rotate a token, create the new token, update the secret, redeploy, then revoke the old token by name:
+## API mode (local development)
+
+The backend can also run as an HTTP server instead of a static build. The live site does not use this path, but the frontend supports it for local work.
+
+- `GET /health` is public.
+- `GET /api/optimal-dates?latitude=...&longitude=...[&num_stations=5]` returns the recommendation.
+- `GET /api/search?query=...` geocodes a city or postal code, using Google Maps when `GOOGLE_MAPS_API_KEY` is set and OpenStreetMap Nominatim otherwise.
+- All `/api/*` routes require a bearer token created with `--create-token`. Tokens are stored as SHA-256 hashes and have a per-minute rate limit. The frontend sends the token from `VITE_API_TOKEN`.
+
+See [backend/README.md](backend/README.md) and [backend/API.md](backend/API.md) for details. To run the backend and frontend dev servers together:
 
 ```bash
-sudo -u tireswap /opt/tireswap/current/backend/bin/tireswap-backend \
-  --db-path /var/lib/tireswap/tireswap.db --revoke-token web
+make debug
 ```
 
-## Development Roadmap
+## Development
 
-- ✅ Climate station data collection infrastructure
-- ✅ Historical weather data analysis engine
-- ✅ Recommendation algorithm (temperature-based)
-- ✅ REST API server with location-based queries
-- ✅ Nearest station selection algorithm
-- ✅ Web frontend scaffold
-- 📋 Postal code and city name search
-- 📋 Multi-year trend visualization
-- 📋 Mobile-responsive design
-- 📋 Confidence intervals and data quality indicators
+```bash
+# backend
+cargo test --manifest-path backend/Cargo.toml --locked
+
+# frontend
+cd frontend && npm ci && npm run build
+```
+
+`.github/workflows/ci.yml` runs the backend tests and the frontend typecheck and build on pushes to `main`.
+
+Known gaps: the API rate limit is tracked per token rather than per client IP, `/api/optimal-dates` is recomputed on every request with no response cache, and the geocode cache is in memory only.
 
 ## License
 
-This project is open source and available under the MIT License.
+TireSwap is licensed under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0). You can use, modify, and distribute it under those terms. If you modify it or run it as a network service, the license requires you to release your version under the same license.
 
-## Acknowledgments
-
-- Weather data provided by [Environment and Climate Change Canada](https://weather.gc.ca/)
+For commercial use without those obligations, a separate commercial license is available from the copyright holder.

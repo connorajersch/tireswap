@@ -7,7 +7,7 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react()],
     // GitHub Pages project sites are served from /<repo>/, so the build needs a
-    // matching base. Defaults to "/" for VPS/self-hosted builds and local dev.
+    // matching base. Defaults to "/" for local dev.
     base: env.VITE_BASE_PATH || "/",
   };
 });

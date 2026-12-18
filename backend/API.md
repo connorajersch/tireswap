@@ -16,7 +16,7 @@ There are no user accounts: a token only identifies and limits a client. Tokens 
 
 ### Managing tokens
 
-Token commands operate on the database (`--db-path`, default `tireswap.db`) and exit. On the VPS the service database is `/var/lib/tireswap/tireswap.db` (see the root README for the production rollout steps):
+Token commands operate on the database (`--db-path`, default `tireswap.db`) and exit:
 
 ```bash
 # Create a token named "web" with the default limit of 60 requests per minute
