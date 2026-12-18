@@ -13,7 +13,8 @@ Options:
   -h, --help               Show this help message
 
 Environment:
-  VITE_API_TOKEN           Optional token passed through to frontend dev server
+  VITE_API_TOKEN           Bearer token sent by the frontend (required for /api/* calls;
+                           create one with: cd backend && cargo run -- --create-token dev)
 USAGE
 }
 

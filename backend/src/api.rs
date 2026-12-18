@@ -2,6 +2,7 @@ use axum::{
     Router,
     extract::{Query, State},
     http::{Method, StatusCode},
+    middleware,
     response::{IntoResponse, Json},
     routing::get,
 };
@@ -14,6 +15,7 @@ use std::{
 use tower_http::cors::{Any, CorsLayer};
 
 use crate::analyzer::{Analyzer, Recommendation};
+use crate::auth::{RateLimiter, require_api_token};
 use crate::db::Database;
 
 const GEOCODE_CACHE_TTL: Duration = Duration::from_secs(60 * 60);
@@ -29,6 +31,8 @@ pub struct AppState {
     /// Base URL for OpenStreetMap Nominatim, used when `geocode_api_key` is not set.
     pub nominatim_base_url: String,
     pub geocode_api_key: Option<String>,
+    /// Per-token rate limit buckets for the `/api/*` routes.
+    pub rate_limiter: Arc<RateLimiter>,
 }
 
 /// Query parameters for the optimal dates endpoint
@@ -239,7 +243,7 @@ fn calculate_coverage_pct(stations_with_data: usize, stations_returned: usize) -
     }
 }
 
-fn error_response(
+pub(crate) fn error_response(
     status: StatusCode,
     code: &str,
     message: &str,
@@ -657,11 +661,21 @@ async fn health_check() -> impl IntoResponse {
 }
 
 /// Create the API router with all routes
+///
+/// `/health` stays public; every `/api/*` route requires a valid client token
+/// (`Authorization: Bearer <token>`) and is throttled per token.
 pub fn create_router(state: AppState) -> Router {
+    let api_routes = Router::new()
+        .route("/optimal-dates", get(get_optimal_dates))
+        .route("/search", get(get_search))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_api_token,
+        ));
+
     Router::new()
         .route("/health", get(health_check))
-        .route("/api/optimal-dates", get(get_optimal_dates))
-        .route("/api/search", get(get_search))
+        .nest("/api", api_routes)
         .layer(
             CorsLayer::new()
                 .allow_origin(Any)

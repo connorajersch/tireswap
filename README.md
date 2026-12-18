@@ -65,6 +65,13 @@ VITE_API_BASE_URL=http://localhost:8080
 VITE_API_TOKEN=replace-me
 ```
 
+`VITE_API_TOKEN` is a public client token created against the backend database:
+
+```bash
+cd backend
+cargo run -- --create-token web   # prints the token once; paste it into VITE_API_TOKEN
+```
+
 ## Build, Deploy, and Local Debug Tooling
 
 The repository includes script-first tooling for local debug and VPS deployment:
