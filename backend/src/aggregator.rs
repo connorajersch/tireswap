@@ -1,4 +1,5 @@
-use crate::db::Database;
+use crate::db::{Database, YearlyData};
+use crate::stats::{SEASON_SUMMER, SEASON_WINTER, YearlyDate, stored_outliers, summarize_season};
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, Utc};
 use indicatif::{ProgressBar, ProgressStyle};
 use reqwest::Client;
@@ -427,22 +428,34 @@ impl<'a> Aggregator<'a> {
                 continue;
             }
 
-            let summer_dates: Vec<String> = yearly
-                .iter()
-                .filter_map(|y| y.switch_to_summer.clone())
-                .collect();
-            let winter_dates: Vec<String> = yearly
-                .iter()
-                .filter_map(|y| y.switch_to_winter.clone())
-                .collect();
+            let summer_summary = summarize_season(&yearly_dates(&yearly, |row| {
+                row.switch_to_summer.as_deref()
+            }));
+            let winter_summary = summarize_season(&yearly_dates(&yearly, |row| {
+                row.switch_to_winter.as_deref()
+            }));
 
-            let summer = average_dates(&summer_dates);
-            let winter = average_dates(&winter_dates);
+            let summer = summer_summary
+                .typical_date
+                .map(|date| date.format("%Y-%m-%d").to_string());
+            let winter = winter_summary
+                .typical_date
+                .map(|date| date.format("%Y-%m-%d").to_string());
+
+            let mut outliers = stored_outliers(SEASON_SUMMER, &summer_summary);
+            outliers.extend(stored_outliers(SEASON_WINTER, &winter_summary));
+            let outliers_json = if outliers.is_empty() {
+                None
+            } else {
+                Some(serde_json::to_string(&outliers)?)
+            };
+
             self.db.upsert_data(
                 station_id,
                 current_year,
                 summer.as_deref(),
                 winter.as_deref(),
+                outliers_json.as_deref(),
             )?;
             updated += 1;
         }
@@ -647,27 +660,22 @@ fn compute_switch_dates(records: &[DailyRecord]) -> (Option<NaiveDate>, Option<N
     (switch_to_summer, switch_to_winter)
 }
 
-/// Average a set of "YYYY-MM-DD" dates by day of year and render the result on a 2023
-/// base date, which is the format the `data` table has always used.
-fn average_dates(dates: &[String]) -> Option<String> {
-    let days: Vec<u32> = dates
+/// Parse the stored "YYYY-MM-DD" switch dates for one season into dated points.
+fn yearly_dates(
+    yearly: &[YearlyData],
+    pick: impl Fn(&YearlyData) -> Option<&str>,
+) -> Vec<YearlyDate> {
+    yearly
         .iter()
-        .filter_map(|d| {
-            NaiveDate::parse_from_str(d, "%Y-%m-%d")
-                .ok()
-                .map(|d| d.ordinal())
+        .filter_map(|row| {
+            let raw = pick(row)?;
+            let date = NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok()?;
+            Some(YearlyDate {
+                year: row.year,
+                date,
+            })
         })
-        .collect();
-
-    if days.is_empty() {
-        return None;
-    }
-
-    let sum: u32 = days.iter().sum();
-    let avg_day = sum / days.len() as u32;
-
-    // Convert day of year to date (using a non-leap year for simplicity)
-    NaiveDate::from_yo_opt(2023, avg_day).map(|date| date.format("%Y-%m-%d").to_string())
+        .collect()
 }
 
 #[cfg(test)]
@@ -796,13 +804,42 @@ mod tests {
     }
 
     #[test]
-    fn test_average_dates_averages_day_of_year_on_2023_base() {
-        let dates = vec![
-            "2021-04-11".to_string(),
-            "2024-04-10".to_string(), // leap year: same day-of-year as Apr 11 in 2023
+    fn test_recompute_aggregates_excludes_outlier_year_and_stores_it() {
+        let db = Database::new_in_memory().unwrap();
+        db.initialize_schema().unwrap();
+        db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None)
+            .unwrap();
+
+        // 2021 was a late-spring outlier at this station; the other five years cluster
+        // around late April / early May.
+        let summer_years = [
+            (2021, "2021-05-29"),
+            (2022, "2022-04-29"),
+            (2023, "2023-05-18"),
+            (2024, "2024-04-27"),
+            (2025, "2025-04-21"),
+            (2026, "2026-05-07"),
         ];
-        assert_eq!(average_dates(&dates).as_deref(), Some("2023-04-11"));
-        assert_eq!(average_dates(&[]), None);
+        for (year, summer) in summer_years {
+            db.upsert_yearly_data(1, year, Some(summer), Some("2021-10-20"))
+                .unwrap();
+        }
+
+        let aggregator = Aggregator::with_urls(&db, "http://unused", "http://unused");
+        let updated = aggregator.recompute_aggregates(&[1], 2026).unwrap();
+        assert_eq!(updated, 1);
+
+        let data = db.get_data_by_station(1).unwrap();
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0].year, 2026);
+        assert_eq!(data[0].switch_to_summer.as_deref(), Some("2023-05-02"));
+        let outliers = data[0].outliers.as_deref().expect("outliers stored");
+        let parsed: Vec<serde_json::Value> = serde_json::from_str(outliers).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0]["season"], "summer");
+        assert_eq!(parsed[0]["year"], 2021);
+        assert_eq!(parsed[0]["date"], "2021-05-29");
+        assert_eq!(parsed[0]["deviation_days"], 26);
     }
 
     #[test]

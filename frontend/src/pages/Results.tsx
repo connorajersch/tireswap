@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { ApiError, OptimalDatesResponse, getOptimalDates } from "../api/client";
+import {
+  ApiError,
+  OptimalDatesResponse,
+  OutlierSummary,
+  getOptimalDates,
+} from "../api/client";
 
 type ResultStatus = "idle" | "loading" | "success" | "error";
 
@@ -26,6 +31,13 @@ const formatDistance = (value: number | null): string =>
 const formatPercent = (value: number): string => `${value.toFixed(0)}%`;
 const formatYears = (value: number | null): string =>
   value === null ? "N/A" : value.toFixed(1);
+
+const describeOutlier = (outlier: OutlierSummary): string => {
+  const season = outlier.season === "summer" ? "summer" : "winter";
+  const days = Math.abs(outlier.deviation_days);
+  const direction = outlier.deviation_days >= 0 ? "later" : "earlier";
+  return `${outlier.year} switch to ${season} was ${days} day${days === 1 ? "" : "s"} ${direction} (${outlier.date})`;
+};
 
 const Results = () => {
   const [searchParams] = useSearchParams();
@@ -122,6 +134,14 @@ const Results = () => {
               <strong>{data.switch_to_winter ?? "No recommendation"}</strong>
             </div>
           </section>
+
+          {data.quality.outliers.length > 0 && (
+            <p className="muted outlier-note">
+              Typical dates exclude {data.quality.outliers.length} outlier year
+              {data.quality.outliers.length === 1 ? "" : "s"}:{" "}
+              {data.quality.outliers.map(describeOutlier).join("; ")}.
+            </p>
+          )}
 
           <section className="result-card">
             <h2>Station coverage</h2>
