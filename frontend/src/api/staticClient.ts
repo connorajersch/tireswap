@@ -1,19 +1,11 @@
 import {
   ApiError,
+  type IndexEntry,
+  type MapData,
   type OptimalDatesResponse,
   type SearchApiResponse,
   type SearchLocation,
 } from "./types";
-
-type IndexEntry = {
-  id: string;
-  city: string;
-  province: string;
-  postal_code: string | null;
-  lat: number;
-  lon: number;
-  population: number;
-};
 
 type LocationIndex = {
   version: number;
@@ -54,7 +46,8 @@ const normalizeText = (value: string): string =>
     .replace(/\s+/g, " ")
     .trim();
 
-const loadIndex = (): Promise<IndexEntry[]> => {
+/** Every searchable city and postal area, fetched once per visit. */
+export const loadIndex = (): Promise<IndexEntry[]> => {
   if (!indexPromise) {
     indexPromise = fetch(`${DATA_BASE}/locations.json`)
       .then(async (response) => {
@@ -70,6 +63,26 @@ const loadIndex = (): Promise<IndexEntry[]> => {
       });
   }
   return indexPromise;
+};
+
+let mapPromise: Promise<MapData> | null = null;
+
+/** The Explore Canada tiles, fetched once per visit. */
+export const loadMap = (): Promise<MapData> => {
+  if (!mapPromise) {
+    mapPromise = fetch(`${DATA_BASE}/map.json`)
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new ApiError("Failed to load map data", response.status);
+        }
+        return (await response.json()) as MapData;
+      })
+      .catch((error: unknown) => {
+        mapPromise = null;
+        throw error;
+      });
+  }
+  return mapPromise;
 };
 
 /** Normalize an FSA (3 chars) or full Canadian postal code (6 chars) to its FSA. */
@@ -150,7 +163,7 @@ const rankCity = (cityName: string, query: string): number | null => {
   return null;
 };
 
-const toSearchLocation = (entry: IndexEntry): SearchLocation => ({
+export const toSearchLocation = (entry: IndexEntry): SearchLocation => ({
   city: entry.city,
   province: entry.province,
   postal_code: entry.postal_code,
@@ -159,6 +172,14 @@ const toSearchLocation = (entry: IndexEntry): SearchLocation => ({
   source: "static",
   data_id: entry.id,
 });
+
+/** The largest cities, for a search box nobody has typed in yet. */
+export const popularLocationsStatic = async (count: number): Promise<SearchLocation[]> =>
+  (await loadIndex())
+    .filter((entry) => entry.postal_code === null)
+    .sort((a, b) => b.population - a.population)
+    .slice(0, count)
+    .map(toSearchLocation);
 
 export const searchLocationsStatic = async (
   query: string,

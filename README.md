@@ -125,7 +125,7 @@ The whole site can run as static files on GitHub Pages: the Rust analyzer runs a
 How it works:
 
 1. `backend/data/locations.csv` lists every Canadian FSA (3-character postal code area) plus populated places with population >= 1,000 (or an administrative seat), with coordinates from GeoNames.
-2. `backend --precompute <dir>` runs the same analyzer used by `/api/optimal-dates` once per location and writes `locations.json` (search index) plus `r/<id>.json` (one recommendation per location). 3,287 locations take about 0.5 seconds and the bundle is ~3 MB (~450 bytes gzipped per result).
+2. `backend --precompute <dir>` runs the same analyzer used by `/api/optimal-dates` once per location and writes `locations.json` (search index, with each place's swap days) plus `r/<id>.json` (one recommendation per location). It also analyzes the 1,506 tiles in `backend/data/map_tiles.csv` and writes `map.json` for the Explore Canada page. 3,287 locations take about 0.5 seconds and the bundle is ~3 MB (~450 bytes gzipped per result).
 3. The frontend picks its data source from `VITE_DATA_MODE` (`static` or `api`). It defaults to `static` when `VITE_API_BASE_URL` is unset, and `static` search resolves cities and postal codes entirely in the browser.
 
 Local preview:

@@ -77,3 +77,28 @@ export type OptimalDatesResponse = {
     outliers: OutlierSummary[];
   };
 };
+
+/** One entry of data/locations.json (index version 2). */
+export type IndexEntry = {
+  id: string;
+  city: string;
+  province: string;
+  /** Set for postal areas (FSAs), null for cities. */
+  postal_code: string | null;
+  lat: number;
+  lon: number;
+  population: number;
+  /** Day of a non-leap year, 1 to 365; null without enough station data. */
+  summer_day: number | null;
+  winter_day: number | null;
+};
+
+/** data/map.json: the hexagon tiles of the Explore Canada map. */
+export type MapData = {
+  version: number;
+  width: number;
+  height: number;
+  tile_size: number;
+  /** [x, y, summer_day, winter_day] */
+  tiles: [number, number, number | null, number | null][];
+};

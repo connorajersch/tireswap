@@ -235,7 +235,7 @@ fn calculate_data_years_stats(stations: &[StationWithDistance]) -> DataYearsStat
 }
 
 /// Parse a date string (e.g., "2023-04-15" or "April 15") and return day of year
-fn parse_date_to_day_of_year(date_str: &str) -> Option<u32> {
+pub(crate) fn parse_date_to_day_of_year(date_str: &str) -> Option<u32> {
     // Try parsing ISO format first (YYYY-MM-DD)
     if date_str.contains('-') {
         let parts: Vec<&str> = date_str.split('-').collect();

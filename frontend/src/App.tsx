@@ -9,6 +9,8 @@ const App = () => {
       <Route element={<AppLayout />}>
         <Route path="/" element={<Home />} />
         <Route path="/results" element={<Results />} />
+        {/* The map lives in AppLayout so it can slide in and out over the tire. */}
+        <Route path="/explore" element={null} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>
