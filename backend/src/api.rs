@@ -1,9 +1,9 @@
 use axum::{
+    Router,
     extract::{Query, State},
-    http::StatusCode,
+    http::{Method, StatusCode},
     response::{IntoResponse, Json},
     routing::get,
-    Router,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -11,6 +11,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use tower_http::cors::{Any, CorsLayer};
 
 use crate::analyzer::{Analyzer, Recommendation};
 use crate::db::Database;
@@ -23,7 +24,11 @@ pub struct AppState {
     pub db: Arc<Database>,
     pub geocode_client: reqwest::Client,
     pub geocode_cache: Arc<Mutex<HashMap<String, CacheEntry>>>,
-    pub geocode_base_url: String,
+    /// Base URL for the Google Geocoding API, used when `geocode_api_key` is set.
+    pub google_base_url: String,
+    /// Base URL for OpenStreetMap Nominatim, used when `geocode_api_key` is not set.
+    pub nominatim_base_url: String,
+    pub geocode_api_key: Option<String>,
 }
 
 /// Query parameters for the optimal dates endpoint
@@ -68,8 +73,10 @@ impl From<Recommendation> for OptimalDatesResponse {
 
         let distance_km = calculate_distance_summary(&rec.stations);
         let stations_returned = rec.stations.len();
-        let summer_coverage = calculate_coverage_pct(rec.summer_stations_with_data, stations_returned);
-        let winter_coverage = calculate_coverage_pct(rec.winter_stations_with_data, stations_returned);
+        let summer_coverage =
+            calculate_coverage_pct(rec.summer_stations_with_data, stations_returned);
+        let winter_coverage =
+            calculate_coverage_pct(rec.winter_stations_with_data, stations_returned);
 
         Self {
             latitude: rec.latitude,
@@ -260,10 +267,7 @@ fn parse_search_query(raw: &str) -> Result<SearchKind, String> {
         return Ok(SearchKind::PostalCode { normalized });
     }
 
-    let normalized = trimmed
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let normalized = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
 
     Ok(SearchKind::City { normalized })
 }
@@ -280,7 +284,10 @@ fn normalize_postal_code(raw: &str) -> Option<String> {
     }
 
     let chars: Vec<char> = compact.chars().collect();
-    if !is_postal_letter(chars[0], true) || !chars[1].is_ascii_digit() || !is_postal_letter(chars[2], false) {
+    if !is_postal_letter(chars[0], true)
+        || !chars[1].is_ascii_digit()
+        || !is_postal_letter(chars[2], false)
+    {
         return None;
     }
 
@@ -291,7 +298,8 @@ fn normalize_postal_code(raw: &str) -> Option<String> {
         {
             return None;
         }
-        return Some(format!("{} {}",
+        return Some(format!(
+            "{} {}",
             compact[0..3].to_string(),
             compact[3..6].to_string()
         ));
@@ -320,6 +328,118 @@ fn cache_key(kind: &SearchKind) -> String {
     }
 }
 
+async fn geocode_with_google(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    kind: &SearchKind,
+) -> Result<Vec<LocationResult>, String> {
+    let (query, components) = match kind {
+        SearchKind::PostalCode { normalized } => (
+            format!("{}, Canada", normalized),
+            format!("country:CA|postal_code:{}", normalized.replace(' ', "")),
+        ),
+        SearchKind::City { normalized } => {
+            (format!("{}, Canada", normalized), "country:CA".to_string())
+        }
+    };
+
+    let base = base_url.trim_end_matches('/');
+    let url = format!("{}/maps/api/geocode/json", base);
+
+    let response = client
+        .get(url)
+        .query(&[
+            ("address", query.as_str()),
+            ("components", components.as_str()),
+            ("region", "ca"),
+            ("key", api_key),
+        ])
+        .send()
+        .await
+        .map_err(|e| {
+            // Strip the request URL: it carries the API key as a query parameter.
+            format!("geocoding request failed: {}", e.without_url())
+        })?;
+
+    if !response.status().is_success() {
+        return Err(format!(
+            "geocoding request failed with status {}",
+            response.status()
+        ));
+    }
+
+    let payload: GoogleGeocodeResponse = response
+        .json()
+        .await
+        .map_err(|e| format!("failed to parse geocoding response: {}", e.without_url()))?;
+
+    if payload.status == "ZERO_RESULTS" {
+        return Ok(Vec::new());
+    }
+
+    if payload.status != "OK" {
+        let message = payload
+            .error_message
+            .unwrap_or_else(|| "no error details provided".to_string());
+        return Err(format!(
+            "geocoding request returned {}: {}",
+            payload.status, message
+        ));
+    }
+
+    let mut locations = Vec::new();
+    for result in payload.results.into_iter().take(5) {
+        let lat = result.geometry.location.lat;
+        let lon = result.geometry.location.lng;
+
+        let mut city: Option<String> = None;
+        let mut province: Option<String> = None;
+        let mut postal_code: Option<String> = None;
+
+        for component in result.address_components {
+            let has_type = |target: &str| component.types.iter().any(|item| item == target);
+
+            if city.is_none()
+                && (has_type("locality")
+                    || has_type("postal_town")
+                    || has_type("sublocality")
+                    || has_type("administrative_area_level_3"))
+            {
+                city = Some(component.long_name.clone());
+            }
+
+            if province.is_none() && has_type("administrative_area_level_1") {
+                province = Some(component.long_name.clone());
+            }
+
+            if postal_code.is_none() && has_type("postal_code") {
+                postal_code = Some(component.long_name.clone());
+            }
+        }
+
+        if city.is_none() {
+            city = result
+                .formatted_address
+                .as_deref()
+                .and_then(|formatted| formatted.split(',').next())
+                .map(|part| part.trim().to_string())
+                .filter(|part| !part.is_empty());
+        };
+
+        locations.push(LocationResult {
+            city,
+            province,
+            postal_code,
+            lat,
+            lon,
+            source: "google_maps".to_string(),
+        });
+    }
+
+    Ok(locations)
+}
+
 async fn geocode_with_nominatim(
     client: &reqwest::Client,
     base_url: &str,
@@ -330,27 +450,33 @@ async fn geocode_with_nominatim(
         SearchKind::City { normalized } => format!("{}, Canada", normalized),
     };
 
-    let encoded = urlencoding::encode(&query);
     let base = base_url.trim_end_matches('/');
-    let url = format!(
-        "{}/search?q={}&format=json&addressdetails=1&limit=1&countrycodes=ca",
-        base, encoded
-    );
+    let url = format!("{}/search", base);
 
     let response = client
         .get(url)
+        .query(&[
+            ("q", query.as_str()),
+            ("format", "json"),
+            ("addressdetails", "1"),
+            ("limit", "1"),
+            ("countrycodes", "ca"),
+        ])
         .send()
         .await
-        .map_err(|e| format!("geocoding request failed: {}", e))?;
+        .map_err(|e| format!("geocoding request failed: {}", e.without_url()))?;
 
     if !response.status().is_success() {
-        return Err(format!("geocoding request failed with status {}", response.status()));
+        return Err(format!(
+            "geocoding request failed with status {}",
+            response.status()
+        ));
     }
 
     let results: Vec<NominatimResult> = response
         .json()
         .await
-        .map_err(|e| format!("failed to parse geocoding response: {}", e))?;
+        .map_err(|e| format!("failed to parse geocoding response: {}", e.without_url()))?;
 
     let mut locations = Vec::new();
     for result in results.into_iter().take(1) {
@@ -386,9 +512,9 @@ async fn geocode_with_nominatim(
 }
 
 /// Handler for GET /api/optimal-dates
-/// 
+///
 /// Returns optimal tire swap dates for a given location
-/// 
+///
 /// Query parameters:
 /// - latitude: f64 (required)
 /// - longitude: f64 (required)
@@ -471,20 +597,28 @@ async fn get_search(
         }
     }
 
-    let results = geocode_with_nominatim(
-        &state.geocode_client,
-        &state.geocode_base_url,
-        &kind,
-    )
-        .await
-        .map_err(|details| {
-            error_response(
-                StatusCode::BAD_GATEWAY,
-                "GEOCODE_FAILED",
-                "Geocoding request failed",
-                Some(details),
+    let results = match state.geocode_api_key.as_deref() {
+        Some(api_key) => {
+            geocode_with_google(
+                &state.geocode_client,
+                &state.google_base_url,
+                api_key,
+                &kind,
             )
-        })?;
+            .await
+        }
+        None => {
+            geocode_with_nominatim(&state.geocode_client, &state.nominatim_base_url, &kind).await
+        }
+    }
+    .map_err(|details| {
+        error_response(
+            StatusCode::BAD_GATEWAY,
+            "GEOCODE_FAILED",
+            "Geocoding request failed",
+            Some(details),
+        )
+    })?;
 
     if results.is_empty() {
         return Err(error_response(
@@ -528,7 +662,50 @@ pub fn create_router(state: AppState) -> Router {
         .route("/health", get(health_check))
         .route("/api/optimal-dates", get(get_optimal_dates))
         .route("/api/search", get(get_search))
+        .layer(
+            CorsLayer::new()
+                .allow_origin(Any)
+                .allow_methods([Method::GET])
+                .allow_headers(Any),
+        )
         .with_state(state)
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleGeocodeResponse {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    error_message: Option<String>,
+    #[serde(default)]
+    results: Vec<GoogleGeocodeResult>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleGeocodeResult {
+    geometry: GoogleGeometry,
+    #[serde(default)]
+    formatted_address: Option<String>,
+    #[serde(default)]
+    address_components: Vec<GoogleAddressComponent>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleGeometry {
+    location: GoogleLocation,
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleLocation {
+    lat: f64,
+    lng: f64,
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleAddressComponent {
+    long_name: String,
+    #[serde(default)]
+    types: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
