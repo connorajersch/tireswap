@@ -81,6 +81,17 @@ impl From<Recommendation> for OptimalDatesResponse {
             calculate_coverage_pct(rec.summer_stations_with_data, stations_returned);
         let winter_coverage =
             calculate_coverage_pct(rec.winter_stations_with_data, stations_returned);
+        let outliers = rec
+            .outliers
+            .iter()
+            .map(|outlier| OutlierSummary {
+                season: outlier.season.as_str().to_string(),
+                year: outlier.year,
+                date: outlier.date.clone(),
+                deviation_days: outlier.deviation_days,
+                stations_affected: outlier.stations_affected,
+            })
+            .collect();
 
         Self {
             latitude: rec.latitude,
@@ -108,6 +119,7 @@ impl From<Recommendation> for OptimalDatesResponse {
                     avg_span_years: rec.data_years.avg_span_years,
                     max_span_years: rec.data_years.max_span_years,
                 },
+                outliers,
             },
         }
     }
@@ -189,12 +201,22 @@ pub struct QualitySummary {
     pub summer: SeasonalQuality,
     pub winter: SeasonalQuality,
     pub data_years: DataYearsSummary,
+    pub outliers: Vec<OutlierSummary>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct SeasonalQuality {
     pub stations_with_data: usize,
     pub coverage_pct: f64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OutlierSummary {
+    pub season: String,
+    pub year: i64,
+    pub date: String,
+    pub deviation_days: i64,
+    pub stations_affected: usize,
 }
 
 #[derive(Debug, Serialize)]

@@ -1,5 +1,7 @@
 use crate::db::Database;
 use crate::nearest::{NearestStationFinder, StationWithDistance};
+use crate::stats::{SEASON_SUMMER, SEASON_WINTER, StoredOutlier};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
 pub struct Recommendation {
@@ -15,6 +17,34 @@ pub struct Recommendation {
     pub summer_stations_with_data: usize,
     pub winter_stations_with_data: usize,
     pub data_years: DataYearsStats,
+    /// Outlier years excluded from the station typical dates, collapsed by season and year.
+    pub outliers: Vec<Outlier>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Season {
+    Summer,
+    Winter,
+}
+
+impl Season {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Season::Summer => SEASON_SUMMER,
+            Season::Winter => SEASON_WINTER,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outlier {
+    pub season: Season,
+    pub year: i64,
+    /// Excluded date rendered as "Month Day" (from the most extreme affected station).
+    pub date: String,
+    /// Signed departure from that station's typical date (positive = later).
+    pub deviation_days: i64,
+    pub stations_affected: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +85,7 @@ impl<'a> Analyzer<'a> {
         let mut winter_dates = Vec::new();
         let mut summer_stations_with_data = 0;
         let mut winter_stations_with_data = 0;
+        let mut outlier_groups: HashMap<(u8, i64), Outlier> = HashMap::new();
 
         for station in &nearest_stations {
             match self.db.get_data_by_station(station.id) {
@@ -68,6 +99,7 @@ impl<'a> Analyzer<'a> {
                             winter_dates.push(switch_winter.clone());
                             winter_stations_with_data += 1;
                         }
+                        collect_outliers(data.outliers.as_deref(), &mut outlier_groups);
                     }
                 }
                 Err(_) => continue,
@@ -87,6 +119,8 @@ impl<'a> Analyzer<'a> {
         };
 
         let data_years = calculate_data_years_stats(&nearest_stations);
+        let mut outliers: Vec<Outlier> = outlier_groups.into_values().collect();
+        outliers.sort_by_key(|outlier| (outlier.season as u8, std::cmp::Reverse(outlier.year)));
 
         Ok(Recommendation {
             switch_to_summer,
@@ -99,8 +133,61 @@ impl<'a> Analyzer<'a> {
             summer_stations_with_data,
             winter_stations_with_data,
             data_years,
+            outliers,
         })
     }
+}
+
+/// Parse a station's stored outlier JSON and merge its entries across stations.
+///
+/// One regional cold snap shows up as the same year at several stations, so flags
+/// are collapsed by (season, year); the representative date and deviation come from
+/// the most extreme affected station.
+fn collect_outliers(raw: Option<&str>, groups: &mut HashMap<(u8, i64), Outlier>) {
+    let Some(raw) = raw else {
+        return;
+    };
+    let Ok(stored) = serde_json::from_str::<Vec<StoredOutlier>>(raw) else {
+        return;
+    };
+
+    for entry in stored {
+        let season = match entry.season.as_str() {
+            SEASON_SUMMER => Season::Summer,
+            SEASON_WINTER => Season::Winter,
+            _ => continue,
+        };
+        let date = outlier_date_label(&entry.date);
+        let key = (season as u8, entry.year);
+
+        match groups.get_mut(&key) {
+            Some(existing) => {
+                existing.stations_affected += 1;
+                if entry.deviation_days.abs() > existing.deviation_days.abs() {
+                    existing.date = date;
+                    existing.deviation_days = entry.deviation_days;
+                }
+            }
+            None => {
+                groups.insert(
+                    key,
+                    Outlier {
+                        season,
+                        year: entry.year,
+                        date,
+                        deviation_days: entry.deviation_days,
+                        stations_affected: 1,
+                    },
+                );
+            }
+        }
+    }
+}
+
+fn outlier_date_label(date: &str) -> String {
+    parse_date_to_day_of_year(date)
+        .map(day_of_year_to_date)
+        .unwrap_or_else(|| date.to_string())
 }
 
 fn parse_year_from_date(date_str: &str) -> Option<i64> {
@@ -317,5 +404,62 @@ mod tests {
 
         assert_eq!(rec.switch_to_summer.as_deref(), Some("May 15"));
         assert_eq!(rec.switch_to_winter.as_deref(), Some("November 15"));
+        assert!(rec.outliers.is_empty());
+    }
+
+    #[test]
+    fn test_analyze_collapses_outliers_by_season_and_year() {
+        let db = Database::new_in_memory().unwrap();
+        db.initialize_schema().unwrap();
+        db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None)
+            .unwrap();
+        db.insert_station(2, &"Station 2".to_string(), -79.5, 43.8, None, None)
+            .unwrap();
+
+        db.upsert_data(
+            1,
+            2026,
+            Some("2023-05-02"),
+            Some("2023-10-20"),
+            Some(
+                r#"[{"season":"summer","year":2021,"date":"2021-05-29","deviation_days":26},{"season":"winter","year":2025,"date":"2025-10-08","deviation_days":-22}]"#,
+            ),
+        )
+        .unwrap();
+        db.upsert_data(
+            2,
+            2026,
+            Some("2023-05-04"),
+            Some("2023-10-22"),
+            Some(r#"[{"season":"summer","year":2021,"date":"2021-06-01","deviation_days":31}]"#),
+        )
+        .unwrap();
+
+        let analyzer = Analyzer::new(&db).unwrap();
+        let rec = analyzer.analyze(43.7, -79.4, 2).unwrap();
+
+        assert_eq!(rec.outliers.len(), 2);
+        // Summer 2021: flagged at both stations; the most extreme date/deviation wins.
+        assert_eq!(
+            rec.outliers[0],
+            Outlier {
+                season: Season::Summer,
+                year: 2021,
+                date: "June 1".to_string(),
+                deviation_days: 31,
+                stations_affected: 2,
+            }
+        );
+        // Winter 2025 follows, preserving the early-fall negative deviation.
+        assert_eq!(
+            rec.outliers[1],
+            Outlier {
+                season: Season::Winter,
+                year: 2025,
+                date: "October 8".to_string(),
+                deviation_days: -22,
+                stations_affected: 1,
+            }
+        );
     }
 }

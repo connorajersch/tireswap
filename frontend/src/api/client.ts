@@ -95,6 +95,14 @@ export type DataYearsSummary = {
   max_span_years: number | null;
 };
 
+export type OutlierSummary = {
+  season: "summer" | "winter";
+  year: number;
+  date: string;
+  deviation_days: number;
+  stations_affected: number;
+};
+
 export type OptimalDatesResponse = {
   latitude: number;
   longitude: number;
@@ -111,6 +119,7 @@ export type OptimalDatesResponse = {
     summer: SeasonalQuality;
     winter: SeasonalQuality;
     data_years: DataYearsSummary;
+    outliers: OutlierSummary[];
   };
 };
 

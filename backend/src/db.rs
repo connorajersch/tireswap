@@ -11,6 +11,8 @@ pub struct ClimateData {
     pub year: i64,
     pub switch_to_summer: Option<String>,
     pub switch_to_winter: Option<String>,
+    /// JSON array of excluded outlier years (see `stats::StoredOutlier`).
+    pub outliers: Option<String>,
 }
 
 /// Database struct to manage SQLite connections
@@ -100,10 +102,25 @@ impl Database {
                 year INTEGER NOT NULL,
                 switch_to_summer TEXT,
                 switch_to_winter TEXT,
+                outliers TEXT,
                 FOREIGN KEY (station_id) REFERENCES stations(id)
             )",
             [],
         )?;
+
+        // Databases created before outlier reporting lack the `outliers` column.
+        let data_columns: Vec<String> = {
+            let mut stmt = conn.prepare("PRAGMA table_info(data)")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            let mut columns = Vec::new();
+            for row in rows {
+                columns.push(row?);
+            }
+            columns
+        };
+        if !data_columns.iter().any(|column| column == "outliers") {
+            conn.execute("ALTER TABLE data ADD COLUMN outliers TEXT", [])?;
+        }
 
         // Per-year results computed from the downloaded daily observations. These are
         // the source for the aggregate row in `data`, and let us re-fetch just one
@@ -226,15 +243,23 @@ impl Database {
         year: i64,
         switch_to_summer: Option<&str>,
         switch_to_winter: Option<&str>,
+        outliers: Option<&str>,
     ) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO data (station_id, year, switch_to_summer, switch_to_winter)
-             VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO data (station_id, year, switch_to_summer, switch_to_winter, outliers)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(station_id, year) DO UPDATE SET
                 switch_to_summer = excluded.switch_to_summer,
-                switch_to_winter = excluded.switch_to_winter",
-            params![station_id, year, switch_to_summer, switch_to_winter],
+                switch_to_winter = excluded.switch_to_winter,
+                outliers = excluded.outliers",
+            params![
+                station_id,
+                year,
+                switch_to_summer,
+                switch_to_winter,
+                outliers
+            ],
         )?;
         Ok(())
     }
@@ -384,7 +409,7 @@ impl Database {
     pub fn get_data_by_station(&self, station_id: i64) -> Result<Vec<ClimateData>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, station_id, year, switch_to_summer, switch_to_winter
+            "SELECT id, station_id, year, switch_to_summer, switch_to_winter, outliers
              FROM data WHERE station_id = ?1
              ORDER BY year DESC, id DESC",
         )?;
@@ -396,6 +421,7 @@ impl Database {
                 year: row.get(2)?,
                 switch_to_summer: row.get(3)?,
                 switch_to_winter: row.get(4)?,
+                outliers: row.get(5)?,
             })
         })?;
 
@@ -417,7 +443,7 @@ impl Database {
     pub fn get_data_by_year(&self, year: i64) -> Result<Vec<ClimateData>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, station_id, year, switch_to_summer, switch_to_winter
+            "SELECT id, station_id, year, switch_to_summer, switch_to_winter, outliers
              FROM data WHERE year = ?1",
         )?;
 
@@ -428,6 +454,7 @@ impl Database {
                 year: row.get(2)?,
                 switch_to_summer: row.get(3)?,
                 switch_to_winter: row.get(4)?,
+                outliers: row.get(5)?,
             })
         })?;
 
@@ -445,8 +472,9 @@ impl Database {
     #[allow(dead_code)]
     pub fn get_all_data(&self) -> Result<Vec<ClimateData>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn
-            .prepare("SELECT id, station_id, year, switch_to_summer, switch_to_winter FROM data")?;
+        let mut stmt = conn.prepare(
+            "SELECT id, station_id, year, switch_to_summer, switch_to_winter, outliers FROM data",
+        )?;
 
         let data_entries = stmt.query_map([], |row| {
             Ok(ClimateData {
@@ -455,6 +483,7 @@ impl Database {
                 year: row.get(2)?,
                 switch_to_summer: row.get(3)?,
                 switch_to_winter: row.get(4)?,
+                outliers: row.get(5)?,
             })
         })?;
 
@@ -688,15 +717,25 @@ mod tests {
         db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None)
             .unwrap();
 
-        db.upsert_data(1, 2026, Some("2023-04-10"), Some("2023-11-01"))
+        db.upsert_data(1, 2026, Some("2023-04-10"), Some("2023-11-01"), None)
             .unwrap();
-        db.upsert_data(1, 2026, Some("2023-04-12"), Some("2023-11-03"))
-            .unwrap();
+        db.upsert_data(
+            1,
+            2026,
+            Some("2023-04-12"),
+            Some("2023-11-03"),
+            Some(r#"[{"season":"summer","year":2021,"date":"2021-05-29","deviation_days":26}]"#),
+        )
+        .unwrap();
 
         let data = db.get_data_by_station(1).unwrap();
         assert_eq!(data.len(), 1);
         assert_eq!(data[0].switch_to_summer.as_deref(), Some("2023-04-12"));
         assert_eq!(data[0].switch_to_winter.as_deref(), Some("2023-11-03"));
+        assert_eq!(
+            data[0].outliers.as_deref(),
+            Some(r#"[{"season":"summer","year":2021,"date":"2021-05-29","deviation_days":26}]"#)
+        );
     }
 
     #[test]
@@ -809,20 +848,21 @@ mod tests {
             .unwrap();
         assert_eq!(kept, "2023-04-03");
 
-        // The upsert now works on the migrated table.
-        db.upsert_data(1, 2025, Some("2023-04-04"), Some("2023-11-06"))
+        // The upsert now works on the migrated table, which also gains the new column.
+        db.upsert_data(1, 2025, Some("2023-04-04"), Some("2023-11-06"), Some("[]"))
             .unwrap();
-        let updated: String = db
+        let (updated, outliers): (String, Option<String>) = db
             .conn
             .lock()
             .unwrap()
             .query_row(
-                "SELECT switch_to_summer FROM data WHERE station_id = 1 AND year = 2025",
+                "SELECT switch_to_summer, outliers FROM data WHERE station_id = 1 AND year = 2025",
                 [],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
         assert_eq!(updated, "2023-04-04");
+        assert_eq!(outliers.as_deref(), Some("[]"));
     }
 
     #[test]
