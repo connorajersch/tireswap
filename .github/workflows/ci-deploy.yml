@@ -64,6 +64,8 @@ jobs:
           # secret is unset the build still succeeds, and the deploy job below
           # refuses to ship an artifact without a token.
           VITE_API_TOKEN: ${{ secrets.VITE_API_TOKEN }}
+          # VPS deployments call the Rust API directly rather than the static bundle.
+          VITE_DATA_MODE: api
         run: ./scripts/build_frontend.sh
 
       - name: Package release artifact

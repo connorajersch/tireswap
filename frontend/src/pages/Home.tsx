@@ -1,14 +1,14 @@
 import { FormEvent, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ApiError, SearchLocation, searchLocations } from "../api/client";
+import { ApiError, SearchLocation, dataMode, searchLocations } from "../api/client";
 
 type LocationResult = SearchLocation & { id: string };
 
 type SearchState = "idle" | "loading" | "success" | "no-results" | "error";
 
 const formatLocationTitle = (location: SearchLocation): string => {
-  const labels = [location.city, location.province].filter(
-    (value): value is string => Boolean(value && value.trim().length > 0)
+  const labels = [location.city, location.province].filter((value): value is string =>
+    Boolean(value && value.trim().length > 0),
   );
   if (labels.length > 0) {
     return labels.join(", ");
@@ -56,7 +56,7 @@ const Home = () => {
 
   const selectedLocation = useMemo(
     () => results.find((location) => location.id === selectedId) ?? null,
-    [results, selectedId]
+    [results, selectedId],
   );
 
   const executeSearch = async () => {
@@ -97,11 +97,12 @@ const Home = () => {
       }
 
       const fallbackMessage = "Something went wrong while searching.";
-      const nextErrorMessage = error instanceof ApiError
-        ? readApiErrorMessage(error)
-        : error instanceof Error
-          ? error.message
-          : fallbackMessage;
+      const nextErrorMessage =
+        error instanceof ApiError
+          ? readApiErrorMessage(error)
+          : error instanceof Error
+            ? error.message
+            : fallbackMessage;
       setErrorMessage(nextErrorMessage);
       setStatus("error");
     }
@@ -126,6 +127,10 @@ const Home = () => {
 
     if (selectedLocation.postal_code) {
       params.set("postalCode", selectedLocation.postal_code);
+    }
+
+    if (selectedLocation.data_id) {
+      params.set("data_id", selectedLocation.data_id);
     }
 
     navigate(`/results?${params.toString()}`);
@@ -157,7 +162,9 @@ const Home = () => {
           </button>
         </div>
         <p className="search-hint muted">
-          Uses Google Geocoding to resolve your location to latitude/longitude.
+          {dataMode === "static"
+            ? "Searches the built-in list of Canadian cities and postal codes. Everything runs in your browser."
+            : "Uses Google Geocoding to resolve your location to latitude/longitude."}
         </p>
       </form>
 
@@ -169,15 +176,19 @@ const Home = () => {
 
       {status === "no-results" && (
         <div className="status-card" role="status">
-          No locations matched <strong>{query.trim()}</strong>. Try a nearby city or a full
-          postal code.
+          No locations matched <strong>{query.trim()}</strong>. Try a nearby city or a
+          full postal code.
         </div>
       )}
 
       {status === "error" && (
         <div className="status-card status-card-error" role="alert">
           <p>{errorMessage}</p>
-          <button className="retry-button" type="button" onClick={() => void executeSearch()}>
+          <button
+            className="retry-button"
+            type="button"
+            onClick={() => void executeSearch()}
+          >
             Retry
           </button>
         </div>

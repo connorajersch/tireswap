@@ -6,6 +6,8 @@ use backend::analyzer::Analyzer;
 use backend::api::{AppState, create_router};
 use backend::auth::{DEFAULT_RATE_LIMIT_PER_MINUTE, RateLimiter, generate_token, hash_token};
 use backend::db::{ClientToken, Database};
+use backend::precompute;
+use std::path::Path;
 
 /// Tire Swap Weather Station Finder
 #[derive(Parser, Debug)]
@@ -37,6 +39,14 @@ struct Args {
     /// Run as API server
     #[arg(long)]
     serve: bool,
+
+    /// Generate the static GitHub Pages data bundle (index + precomputed results) into this directory
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["serve", "update_db", "create_token", "list_tokens", "revoke_token"])]
+    precompute: Option<String>,
+
+    /// Locations CSV used by --precompute
+    #[arg(long, value_name = "PATH", default_value = "backend/data/locations.csv")]
+    locations: String,
 
     /// Port to run the API server on
     #[arg(long, default_value = "3000")]
@@ -97,6 +107,28 @@ async fn main() {
             }
             Err(e) => {
                 eprintln!("Error revoking token: {}", e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    // Static site data generation (no server involved)
+    if let Some(out_dir) = &args.precompute {
+        match precompute::run(
+            &db,
+            Path::new(&args.locations),
+            Path::new(out_dir),
+            args.num_stations,
+        ) {
+            Ok(stats) => {
+                println!(
+                    "Precomputed {} locations ({} with no station data) into {}",
+                    stats.written, stats.without_station_data, out_dir
+                );
+            }
+            Err(e) => {
+                eprintln!("Error generating static data: {}", e);
                 std::process::exit(1);
             }
         }

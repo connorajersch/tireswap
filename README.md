@@ -35,6 +35,8 @@ TireSwap uses official data from:
 - [Government of Canada Climate Data API](https://api.weather.gc.ca/)
 - Historical weather observations from Environment and Climate Change Canada
 
+Location search data (Canadian city names, province codes and postal-code FSA centroids) comes from [GeoNames](https://www.geonames.org/) (CC BY 4.0): the Canadian postal code extract (`zip/CA.zip`) and the Canadian gazetteer extract (`dump/CA.zip`). `scripts/build_locations.py` regenerates `backend/data/locations.csv` from those downloads.
+
 All weather data is freely available and publicly accessible, ensuring transparency and reproducibility.
 
 ## Getting Started
@@ -115,6 +117,27 @@ Set these repository secrets to enable deployment:
 - `VPS_SSH_KEY`
 - `VPS_SSH_PORT` (optional, defaults to `22`)
 - `VITE_API_TOKEN` (public client token inlined into the frontend bundle at build time; deploy is skipped without it)
+
+### Static hosting on GitHub Pages (no backend)
+
+The whole site can run as static files on GitHub Pages: the Rust analyzer runs at **build time** and the frontend reads precomputed JSON. No API server, no token, no geocoding quota and no per-request cost.
+
+How it works:
+
+1. `backend/data/locations.csv` lists every Canadian FSA (3-character postal code area) plus populated places with population >= 1,000 (or an administrative seat), with coordinates from GeoNames.
+2. `backend --precompute <dir>` runs the same analyzer used by `/api/optimal-dates` once per location and writes `locations.json` (search index) plus `r/<id>.json` (one recommendation per location). 3,287 locations take about 0.5 seconds and the bundle is ~3 MB (~450 bytes gzipped per result).
+3. The frontend picks its data source from `VITE_DATA_MODE` (`static` or `api`). It defaults to `static` when `VITE_API_BASE_URL` is unset, and `static` search resolves cities and postal codes entirely in the browser.
+
+Local preview:
+
+```bash
+make static-data      # precompute frontend/public/data from backend/tireswap.db
+make static-build     # VITE_BASE_PATH=/tireswap npm run build (plus 404.html fallback)
+```
+
+`.github/workflows/deploy-pages.yml` builds the Rust tool, refreshes the climate DB (`--update-db`, cached between runs), precomputes the data bundle, builds the frontend with the Pages base path, and deploys `frontend/dist`. It runs on pushes to `main`, monthly on a schedule (so the six-year data window rolls forward), and on manual dispatch.
+
+One-time setup: in the repository Settings -> Pages, set **Source** to **GitHub Actions**.
 
 ### Client tokens in production
 
