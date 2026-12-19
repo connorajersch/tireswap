@@ -1,5 +1,4 @@
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use axum::{
     Router,
@@ -7,13 +6,16 @@ use axum::{
     http::{HeaderMap, Request, StatusCode, header},
     response::Response,
 };
-use httpmock::MockServer;
 use serde_json::Value;
 use tower::util::ServiceExt;
 
 use backend::api::{AppState, create_router};
 use backend::auth::{RateLimiter, hash_token};
 use backend::db::Database;
+use backend::precompute::parse_locations;
+
+const LOCATIONS_CSV: &str = "id,city,province,postal_code,lat,lon,population\n\
+c-6167865,Toronto,ON,,43.65333,-79.38389,2794356\n\n";
 
 struct TestApp {
     app: Router,
@@ -21,23 +23,14 @@ struct TestApp {
 }
 
 impl TestApp {
-    /// Build an app with no upstream configured; only use for requests that
-    /// must be rejected before a handler runs.
+    /// Build an app with a small GeoNames fixture (Toronto).
     fn new() -> Self {
-        Self::with_nominatim("http://127.0.0.1:1".to_string())
-    }
-
-    fn with_nominatim(nominatim_base_url: String) -> Self {
         let db = Database::new_in_memory().expect("db init");
         db.initialize_schema().expect("schema init");
         let db = Arc::new(db);
         let app = create_router(AppState {
             db: db.clone(),
-            geocode_client: reqwest::Client::new(),
-            geocode_cache: Arc::new(Mutex::new(HashMap::new())),
-            google_base_url: "https://maps.googleapis.invalid".to_string(),
-            nominatim_base_url,
-            geocode_api_key: None,
+            locations: Arc::new(parse_locations(LOCATIONS_CSV).expect("locations fixture")),
             rate_limiter: Arc::new(RateLimiter::new()),
         });
         Self { app, db }
@@ -79,25 +72,6 @@ async fn response_json(response: Response) -> (StatusCode, HeaderMap, Value) {
         .unwrap();
     let json = serde_json::from_slice(&body).unwrap_or(Value::Null);
     (status, headers, json)
-}
-
-fn mock_nominatim() -> MockServer {
-    let server = MockServer::start();
-    server.mock(|when, then| {
-        when.method("GET")
-            .path("/search")
-            .query_param("q", "Toronto, Canada");
-        then.status(200)
-            .header("content-type", "application/json")
-            .body(
-                r#"[{
-                    "lat": "43.653226",
-                    "lon": "-79.3831843",
-                    "address": { "city": "Toronto", "state": "Ontario" }
-                }]"#,
-            );
-    });
-    server
 }
 
 #[tokio::test]
@@ -157,8 +131,7 @@ async fn unknown_api_paths_also_require_a_token() {
 
 #[tokio::test]
 async fn failed_authentication_does_not_consume_budget() {
-    let server = mock_nominatim();
-    let test = TestApp::with_nominatim(server.url(""));
+    let test = TestApp::new();
     test.add_token("web", "ts_valid_token", 1);
 
     for _ in 0..5 {
@@ -236,8 +209,7 @@ async fn auth_is_checked_before_query_validation() {
 
 #[tokio::test]
 async fn valid_token_succeeds_and_reports_rate_limit_headers() {
-    let server = mock_nominatim();
-    let test = TestApp::with_nominatim(server.url(""));
+    let test = TestApp::new();
     test.add_token("web", "ts_valid_token", 3);
 
     let response = test
@@ -260,8 +232,7 @@ async fn valid_token_succeeds_and_reports_rate_limit_headers() {
 
 #[tokio::test]
 async fn over_limit_returns_429_with_retry_after() {
-    let server = mock_nominatim();
-    let test = TestApp::with_nominatim(server.url(""));
+    let test = TestApp::new();
     test.add_token("web", "ts_limited_token", 2);
 
     for attempt in 1..=2 {
@@ -306,8 +277,7 @@ async fn over_limit_returns_429_with_retry_after() {
 
 #[tokio::test]
 async fn tokens_have_independent_buckets() {
-    let server = mock_nominatim();
-    let test = TestApp::with_nominatim(server.url(""));
+    let test = TestApp::new();
     test.add_token("first", "ts_first_token", 1);
     test.add_token("second", "ts_second_token", 1);
 
@@ -342,8 +312,7 @@ async fn revoked_token_is_rejected() {
 
 #[tokio::test]
 async fn rate_limited_response_has_json_error_shape_and_no_www_authenticate() {
-    let server = mock_nominatim();
-    let test = TestApp::with_nominatim(server.url(""));
+    let test = TestApp::new();
     test.add_token("web", "ts_shape_token", 1);
 
     let _ = test

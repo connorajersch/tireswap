@@ -5,4 +5,5 @@ pub mod auth;
 pub mod db;
 pub mod nearest;
 pub mod precompute;
+pub mod search;
 pub mod stats;

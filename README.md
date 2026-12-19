@@ -78,7 +78,7 @@ The backend can also run as an HTTP server instead of a static build. The live s
 
 - `GET /health` is public.
 - `GET /api/optimal-dates?latitude=...&longitude=...[&num_stations=5]` returns the recommendation.
-- `GET /api/search?query=...` geocodes a city or postal code, using Google Maps when `GOOGLE_MAPS_API_KEY` is set and OpenStreetMap Nominatim otherwise.
+- `GET /api/search?query=...` resolves a city or postal code against the same GeoNames index (`backend/data/locations.csv`) that the static build uses. No external geocoding service or API key is involved.
 - All `/api/*` routes require a bearer token created with `--create-token`. Tokens are stored as SHA-256 hashes and have a per-minute rate limit. The frontend sends the token from `VITE_API_TOKEN`.
 
 See [backend/README.md](backend/README.md) and [backend/API.md](backend/API.md) for details. To run the backend and frontend dev servers together:
@@ -99,7 +99,7 @@ cd frontend && npm ci && npm run build
 
 `.github/workflows/ci.yml` runs the backend tests and the frontend typecheck and build on pushes to `main`.
 
-Known gaps: the API rate limit is tracked per token rather than per client IP, `/api/optimal-dates` is recomputed on every request with no response cache, and the geocode cache is in memory only.
+Known gaps: the API rate limit is tracked per token rather than per client IP and `/api/optimal-dates` is recomputed on every request with no response cache.
 
 ## License
 

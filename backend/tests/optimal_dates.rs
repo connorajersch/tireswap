@@ -11,11 +11,7 @@ const TEST_TOKEN: &str = "ts_optimal_dates_test_token";
 fn build_app(db: Database) -> axum::Router {
     let state = AppState {
         db: std::sync::Arc::new(db),
-        geocode_client: reqwest::Client::new(),
-        geocode_cache: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-        google_base_url: "http://127.0.0.1".to_string(),
-        nominatim_base_url: "http://127.0.0.1".to_string(),
-        geocode_api_key: None,
+        locations: std::sync::Arc::new(Vec::new()),
         rate_limiter: std::sync::Arc::new(RateLimiter::new()),
     };
     create_router(state)

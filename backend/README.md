@@ -49,6 +49,9 @@ cargo run -- --serve --port 8080
 
 # Use a custom database file
 cargo run -- --serve --db-path /path/to/custom.db
+
+# Search a different locations file
+cargo run -- --serve --locations path/to/locations.csv
 ```
 
 Once running, the API will be available at `http://localhost:3000` (or your custom port).
@@ -73,13 +76,7 @@ cargo run -- --revoke-token web
 
 Requests with a missing, malformed, unknown, or revoked token get `401 Unauthorized`; requests over the token's per-minute budget get `429 Too Many Requests` with a `Retry-After` header. Authenticated responses (including throttled `429`s) include `X-RateLimit-Limit` and `X-RateLimit-Remaining`. The frontend reads its token from `VITE_API_TOKEN` and inlines it at build time.
 
-Set a Google geocoding API key for `/api/search`:
-
-```bash
-export GOOGLE_MAPS_API_KEY=your-key-here
-```
-
-`TIRESWAP_GOOGLE_MAPS_API_KEY` and `GMAPS_API_KEY` are also supported. Without a Google key, `/api/search` falls back to OpenStreetMap Nominatim; set `TIRESWAP_NOMINATIM_UA` to customize the User-Agent header used for Nominatim requests.
+`GET /api/search` matches city names and Canadian postal codes against the GeoNames index in `backend/data/locations.csv` (the same file `--precompute` uses). The CSV is loaded at startup; point `--locations` at a different file to search a different set. No external geocoding service or API key is needed.
 
 **API Endpoints:**
 
@@ -217,7 +214,7 @@ Location ids are restricted to lowercase letters, digits and `-` because they be
 Options:
       --serve                        Run as API server
       --precompute <DIR>             Generate the static GitHub Pages data bundle into DIR
-      --locations <PATH>             Locations CSV used by --precompute [default: backend/data/locations.csv]
+      --locations <PATH>             Locations CSV used by --precompute and /api/search [default: backend/data/locations.csv]
       --map-tiles <PATH>             Map tiles CSV used by --precompute [default: backend/data/map_tiles.csv]
       --port <PORT>                  Port to run the API server on [default: 3000]
       --db-path <DB_PATH>            Database file path [default: tireswap.db]
@@ -237,7 +234,7 @@ Options:
 
 - **`--serve`**: Run the application as a REST API server
 - **`--precompute`**: Generate the static site bundle (location index plus one recommendation per location) into the given directory; used by the GitHub Pages build
-- **`--locations`**: Locations CSV for `--precompute` (default `backend/data/locations.csv`)
+- **`--locations`**: Locations CSV for `--precompute` and the API server's `/api/search` (default `backend/data/locations.csv`)
 - **`--map-tiles`**: Map tiles CSV for `--precompute` (default `backend/data/map_tiles.csv`)
 - **`--port`**: Specify the port for the API server (default: 3000)
 - **`--db-path`**: Path to the SQLite database file (default: tireswap.db)
