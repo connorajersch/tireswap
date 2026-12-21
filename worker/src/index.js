@@ -1,3 +1,6 @@
+import { md5Hex } from "./md5.js";
+import { signUpdateToken, verifyUpdateToken } from "./update-token.js";
+
 const DEFAULT_ALLOWED_ORIGINS = [
   "https://tireswap.app",
   "https://www.tireswap.app",
@@ -39,10 +42,8 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
     return json({ ok: true }, 200, cors);
   }
 
-  if (
-    request.method !== "POST" ||
-    (path !== "/subscribe" && path !== "/api/subscribe")
-  ) {
+  const route = request.method === "POST" ? resolvePostRoute(path) : null;
+  if (!route) {
     return json({ error: "not_found" }, 404, cors);
   }
 
@@ -69,6 +70,17 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
 
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     return json({ error: "invalid_request" }, 400, cors);
+  }
+
+  if (route === "update_lookup" || route === "update_save") {
+    return handleUpdateRequest({
+      request,
+      env,
+      fetchImpl,
+      input,
+      cors,
+      save: route === "update_save",
+    });
   }
 
   if (typeof input.website === "string" && input.website.trim() !== "") {
@@ -189,6 +201,9 @@ async function subscribeWithEmailOctopus({
   const createFields = { ...baseFields };
   if (springDate !== null) createFields.SpringDate = springDate;
   if (fallDate !== null) createFields.FallDate = fallDate;
+  if (env.UPDATE_TOKEN_SECRET) {
+    createFields.UpdateToken = await signUpdateToken(email, env.UPDATE_TOKEN_SECRET);
+  }
 
   const createRes = await fetchImpl(`${base}/lists/${listId}/contacts`, {
     method: "POST",
@@ -208,6 +223,157 @@ async function subscribeWithEmailOctopus({
   }
 
   throw new Error(`create_${createRes.status}${await safeErrorDetail(createRes)}`);
+}
+
+function resolvePostRoute(path) {
+  switch (path) {
+    case "/subscribe":
+    case "/api/subscribe":
+      return "subscribe";
+    case "/update/lookup":
+    case "/api/update/lookup":
+      return "update_lookup";
+    case "/update":
+    case "/api/update":
+      return "update_save";
+    default:
+      return null;
+  }
+}
+
+async function handleUpdateRequest({ request, env, fetchImpl, input, cors, save }) {
+  const token = typeof input.token === "string" ? input.token.trim() : "";
+  if (!token || token.length > 1024) {
+    return json({ error: "invalid_token" }, 400, cors);
+  }
+
+  if (!env.UPDATE_TOKEN_SECRET) {
+    console.error("update_token_config_missing");
+    return json({ error: "not_configured" }, 500, cors);
+  }
+  if (!env.EMAILOCTOPUS_API_KEY) {
+    console.error("emailoctopus_config_missing");
+    return json({ error: "not_configured" }, 500, cors);
+  }
+
+  if (env.DISABLE_RATE_LIMIT !== "true") {
+    if (await rateLimited(request, env)) {
+      return json({ error: "rate_limited" }, 429, { ...cors, "Retry-After": "60" });
+    }
+  }
+
+  const email = await verifyUpdateToken(token, env.UPDATE_TOKEN_SECRET);
+  if (!email) {
+    return json({ error: "invalid_token" }, 400, cors);
+  }
+
+  let update;
+  if (save) {
+    const city = cleanText(input.city, 80);
+    if (!city) {
+      return json({ error: "invalid_city" }, 400, cors);
+    }
+    const province = cleanText(input.province, 20).toUpperCase();
+    const springDate = input.springDate == null ? null : String(input.springDate);
+    const fallDate = input.fallDate == null ? null : String(input.fallDate);
+    if (
+      (springDate !== null && !isValidDate(springDate)) ||
+      (fallDate !== null && !isValidDate(fallDate))
+    ) {
+      return json({ error: "invalid_date" }, 400, cors);
+    }
+    if (springDate === null && fallDate === null) {
+      return json({ error: "no_dates" }, 400, cors);
+    }
+    update = { city, province, springDate, fallDate };
+  }
+
+  try {
+    const result = await updateContactWithEmailOctopus({
+      env,
+      fetchImpl,
+      email,
+      update,
+    });
+    if (result.error) {
+      return json({ error: result.error }, result.status, cors);
+    }
+    return json(result.body, 200, cors);
+  } catch (error) {
+    console.error(
+      "emailoctopus_request_failed",
+      error instanceof Error ? error.message : "unknown",
+    );
+    return json({ error: "email_service_unavailable" }, 502, cors);
+  }
+}
+
+async function updateContactWithEmailOctopus({ env, fetchImpl, email, update }) {
+  const base = (env.EMAILOCTOPUS_API_BASE || "https://api.emailoctopus.com").replace(
+    /\/+$/,
+    "",
+  );
+  const headers = {
+    Authorization: `Bearer ${env.EMAILOCTOPUS_API_KEY}`,
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  };
+  const listId = encodeURIComponent(await resolveListId(env, fetchImpl, base, headers));
+  const contactId = md5Hex(email);
+
+  const contactRes = await fetchImpl(`${base}/lists/${listId}/contacts/${contactId}`, {
+    method: "GET",
+    headers,
+  });
+  if (contactRes.status === 404) {
+    return { error: "subscriber_not_found", status: 404 };
+  }
+  if (!contactRes.ok) {
+    throw new Error(`get_contact_${contactRes.status}${await safeErrorDetail(contactRes)}`);
+  }
+  const contact = await contactRes.json().catch(() => null);
+  if (!contact || typeof contact !== "object") {
+    throw new Error("get_contact_invalid_response");
+  }
+  if (contact.status !== "subscribed") {
+    return { error: "not_subscribed", status: 409 };
+  }
+
+  if (!update) {
+    const fields = contact.fields && typeof contact.fields === "object" ? contact.fields : {};
+    const fieldDate = (value) =>
+      typeof value === "string" && isValidDate(value) ? value : null;
+    return {
+      body: {
+        ok: true,
+        email,
+        city: typeof fields.City === "string" ? fields.City : "",
+        province: typeof fields.Province === "string" ? fields.Province : "",
+        springDate: fieldDate(fields.SpringDate),
+        fallDate: fieldDate(fields.FallDate),
+      },
+    };
+  }
+
+  // Update only the fields the subscriber controls. Status, email address,
+  // signup source, and news/offers consent are left untouched, so editing a
+  // reminder never resubscribes an address or triggers another confirmation.
+  const updateRes = await fetchImpl(`${base}/lists/${listId}/contacts/${contactId}`, {
+    method: "PUT",
+    headers,
+    body: JSON.stringify({
+      fields: {
+        City: update.city,
+        Province: update.province,
+        SpringDate: update.springDate,
+        FallDate: update.fallDate,
+      },
+    }),
+  });
+  if (!updateRes.ok) {
+    throw new Error(`update_contact_${updateRes.status}${await safeErrorDetail(updateRes)}`);
+  }
+  return { body: { ok: true, state: "updated" } };
 }
 
 async function verifyTurnstile({ env, fetchImpl, token, ip }) {

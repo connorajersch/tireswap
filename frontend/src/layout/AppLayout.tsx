@@ -62,6 +62,7 @@ const AppLayout = () => {
   const navigate = useNavigate();
   const page = pageFor(pathname);
   const privacy = pathname === "/privacy";
+  const update = pathname === "/update";
   const [wheel] = useState(() => new WheelEngine());
   const [place, setPlace] = useState<Place | null>(null);
   const shell = useMemo(() => ({ wheel, place, setPlace }), [wheel, place]);
@@ -77,7 +78,9 @@ const AppLayout = () => {
 
   return (
     <ShellContext.Provider value={shell}>
-      <div className={`app page-${page}${privacy ? " page-privacy" : ""}`}>
+      <div
+        className={`app page-${page}${privacy ? " page-privacy" : ""}${update ? " page-update" : ""}`}
+      >
         <div className="stage">
           <WheelCanvas wheel={wheel} />
           <DaySlider wheel={wheel} />
@@ -95,7 +98,7 @@ const AppLayout = () => {
           <nav className="app-nav">
             <NavLink
               to={place ? resultsPath(place) : "/"}
-              className={page === "explore" || privacy ? "" : "is-current"}
+              className={page === "explore" || privacy || update ? "" : "is-current"}
               end
             >
               My swap
