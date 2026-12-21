@@ -69,7 +69,7 @@ const AppLayout = () => {
   useEffect(() => {
     wheel.setPage(page);
     window.scrollTo(0, 0);
-  }, [wheel, page]);
+  }, [wheel, page, pathname]);
 
   const explorePath = place?.dataId
     ? `/explore?${new URLSearchParams({ data_id: place.dataId }).toString()}`
