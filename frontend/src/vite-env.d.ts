@@ -7,6 +7,7 @@ interface ImportMetaEnv {
   readonly VITE_BASE_PATH?: string;
   readonly VITE_UMAMI_WEBSITE_ID?: string;
   readonly VITE_ANALYTICS_DOMAIN?: string;
+  readonly VITE_REMINDERS_ENDPOINT?: string;
 }
 
 interface ImportMeta {

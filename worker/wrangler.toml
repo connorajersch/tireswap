@@ -1,0 +1,11 @@
+name = "tireswap-reminders"
+main = "src/index.js"
+compatibility_date = "2026-12-21"
+workers_dev = true
+
+routes = [
+  { pattern = "api.tireswap.app", custom_domain = true }
+]
+
+[vars]
+ALLOWED_ORIGINS = "https://tireswap.app,https://www.tireswap.app,http://localhost:5173,http://localhost:4173"

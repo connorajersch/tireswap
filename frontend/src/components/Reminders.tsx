@@ -1,3 +1,5 @@
+import { useState } from "react";
+import EmailReminders from "./EmailReminders";
 import { type SwapEvent, downloadIcs, googleCalendarUrl } from "../lib/calendar";
 import { type Season, daysUntil, formatDay, nextDate } from "../lib/dates";
 import { trackEvent } from "../lib/analytics";
@@ -20,6 +22,7 @@ const Reminders = ({
   onClose,
 }: RemindersProps) => {
   const now = new Date();
+  const [tab, setTab] = useState<"calendar" | "email">("calendar");
   const events: SwapEvent[] = [
     { tires: "summer" as const, day: season.summer },
     { tires: "winter" as const, day: season.winter },
@@ -28,55 +31,104 @@ const Reminders = ({
   return (
     <section className="reminders" aria-label="Reminders">
       <header>
-        <h2>Put it in your calendar</h2>
+        <h2>{tab === "calendar" ? "Put it in your calendar" : "Email me these dates"}</h2>
         <button type="button" aria-label="Close reminders" onClick={onClose}>
           <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
             <path d="M3 3l14 14M17 3L3 17" />
           </svg>
         </button>
       </header>
-      <ul>
-        {events.map((event) => (
-          <li key={event.tires}>
-            <span className={`swatch swatch-${event.tires}`} aria-hidden="true" />
-            <span>
-              {event.tires === "summer" ? "Summers" : "Winters"} on {formatDay(event.day)}
-              , {nextDate(event.day, now).getFullYear()}
-            </span>
-            <a
-              href={googleCalendarUrl(event, city, now)}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={() =>
-                trackEvent("calendar_export", {
-                  city_id: cityId,
-                  province,
-                  method: "google",
-                })
-              }
-            >
-              Google Calendar
-            </a>
-          </li>
-        ))}
-      </ul>
-      <button
-        type="button"
-        className="download"
-        onClick={() => {
-          trackEvent("calendar_export", {
-            city_id: cityId,
-            province,
-            method: "ics",
-          });
-          downloadIcs(events, city, now);
-        }}
-      >
-        Download both (.ics)
-      </button>
-      <p>
-        For Apple Calendar or Outlook. Alerts you two weeks ahead, in time to book a shop.
-      </p>
+      <div className="reminder-tabs" role="tablist" aria-label="Reminder method">
+        <button
+          type="button"
+          role="tab"
+          id="reminder-tab-calendar"
+          aria-selected={tab === "calendar"}
+          aria-controls="reminder-panel-calendar"
+          onClick={() => setTab("calendar")}
+        >
+          Calendar
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="reminder-tab-email"
+          aria-selected={tab === "email"}
+          aria-controls="reminder-panel-email"
+          onClick={() => {
+            setTab("email");
+            trackEvent("email_reminder_open", { city_id: cityId, province });
+          }}
+        >
+          Email
+        </button>
+      </div>
+      {tab === "calendar" ? (
+        <div
+          id="reminder-panel-calendar"
+          role="tabpanel"
+          aria-labelledby="reminder-tab-calendar"
+        >
+          <ul>
+            {events.map((event) => (
+              <li key={event.tires}>
+                <span className={`swatch swatch-${event.tires}`} aria-hidden="true" />
+                <span>
+                  {event.tires === "summer" ? "Summers" : "Winters"} on{" "}
+                  {formatDay(event.day)}, {nextDate(event.day, now).getFullYear()}
+                </span>
+                <a
+                  href={googleCalendarUrl(event, city, now)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() =>
+                    trackEvent("calendar_export", {
+                      city_id: cityId,
+                      province,
+                      method: "google",
+                    })
+                  }
+                >
+                  Google Calendar
+                </a>
+              </li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            className="download"
+            onClick={() => {
+              trackEvent("calendar_export", {
+                city_id: cityId,
+                province,
+                method: "ics",
+              });
+              downloadIcs(events, city, now);
+            }}
+          >
+            Download both (.ics)
+          </button>
+          <p>
+            For Apple Calendar or Outlook. Alerts you two weeks ahead, in time to book a
+            shop.
+          </p>
+        </div>
+      ) : (
+        <div
+          id="reminder-panel-email"
+          role="tabpanel"
+          aria-labelledby="reminder-tab-email"
+        >
+          <EmailReminders
+            city={city}
+            cityId={cityId}
+            province={province}
+            springDay={season.summer}
+            fallDay={season.winter}
+            now={now}
+          />
+        </div>
+      )}
     </section>
   );
 };
