@@ -22,5 +22,5 @@ sha2 = "0.10"
 getrandom = "0.2"
 
 [dev-dependencies]
-httpmock = "0.7"
+httpmock = "0.9"
 tower = "0.5"
