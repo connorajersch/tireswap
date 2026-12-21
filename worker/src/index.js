@@ -338,12 +338,100 @@ function clientIp(request) {
   return request.headers.get("CF-Connecting-IP") || "unknown";
 }
 
+function parseIpv6(input) {
+  if (!/^[0-9a-f:.]+$/i.test(input)) {
+    return null;
+  }
+  let address = input;
+  let v4Tail = null;
+  const v4Match = address.match(/^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (v4Match) {
+    const octets = v4Match[2].split(".").map(Number);
+    if (octets.some((octet) => octet < 0 || octet > 255)) {
+      return null;
+    }
+    v4Tail = [(octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]];
+    address = v4Match[1].endsWith("::")
+      ? v4Match[1]
+      : v4Match[1].slice(0, -1);
+  }
+
+  const parts = address.split("::");
+  if (parts.length > 2) {
+    return null;
+  }
+  const tailCount = v4Tail ? 2 : 0;
+  let groups;
+  if (parts.length === 2) {
+    const left = parts[0] ? parts[0].split(":") : [];
+    const right = parts[1] ? parts[1].split(":") : [];
+    const missing = 8 - left.length - right.length - tailCount;
+    if (missing < 1) {
+      return null;
+    }
+    groups = [...left, ...Array(missing).fill("0"), ...right];
+  } else {
+    groups = address.split(":");
+    if (groups.length + tailCount !== 8) {
+      return null;
+    }
+  }
+
+  const hextets = [];
+  for (const group of groups) {
+    if (!/^[0-9a-f]{1,4}$/i.test(group)) {
+      return null;
+    }
+    hextets.push(parseInt(group, 16));
+  }
+  if (v4Tail) {
+    hextets.push(...v4Tail);
+  }
+  return hextets.length === 8 ? hextets : null;
+}
+
+// Rate-limit IPv6 clients by their /64 prefix so one client cannot rotate
+// addresses within its own allocation to reset the bucket. IPv4 is unchanged.
+// IPv4-mapped IPv6 addresses collapse back to the embedded IPv4 address.
+function rateLimitKey(rawIp) {
+  const ip = typeof rawIp === "string" ? rawIp.trim().toLowerCase() : "";
+  if (ip === "") {
+    return "unknown";
+  }
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) {
+    return ip;
+  }
+  const zoneIndex = ip.indexOf("%");
+  const withoutZone = zoneIndex === -1 ? ip : ip.slice(0, zoneIndex);
+  const hextets = parseIpv6(withoutZone);
+  if (!hextets) {
+    return ip;
+  }
+  if (
+    hextets[0] === 0 &&
+    hextets[1] === 0 &&
+    hextets[2] === 0 &&
+    hextets[3] === 0 &&
+    hextets[4] === 0 &&
+    hextets[5] === 0xffff
+  ) {
+    const high = hextets[6];
+    const low = hextets[7];
+    return `${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`;
+  }
+  const prefix = hextets
+    .slice(0, 4)
+    .map((hextet) => hextet.toString(16))
+    .join(":");
+  return `${prefix}::/64`;
+}
+
 async function rateLimited(request, env) {
-  const ip = clientIp(request);
+  const key = rateLimitKey(clientIp(request));
   const limiter = env.RATE_LIMITER;
   if (limiter && typeof limiter.limit === "function") {
     try {
-      const result = await limiter.limit({ key: ip });
+      const result = await limiter.limit({ key });
       return !(result && result.success === true);
     } catch (error) {
       console.error(
@@ -352,27 +440,28 @@ async function rateLimited(request, env) {
       );
     }
   }
-  return memoryRateLimited(ip);
+  return memoryRateLimited(key);
 }
 
 // Bounded in-memory fallback for local development and for the case where the
 // Workers rate limiting binding is unavailable. Blocked addresses are tracked
 // separately so unrelated traffic cannot evict an active block.
 export function memoryRateLimited(ip, now = Date.now()) {
-  const blocked = blockedUntil.get(ip);
+  const key = rateLimitKey(ip);
+  const blocked = blockedUntil.get(key);
   if (blocked !== undefined) {
     if (now < blocked) {
       return true;
     }
-    blockedUntil.delete(ip);
+    blockedUntil.delete(key);
   }
 
-  let bucket = rateBuckets.get(ip);
+  let bucket = rateBuckets.get(key);
   if (!bucket || now - bucket.start >= RATE_LIMIT_WINDOW_MS) {
     if (rateBuckets.size >= RATE_LIMIT_MAX_BUCKETS) {
-      for (const [key, value] of rateBuckets) {
+      for (const [bucketKey, value] of rateBuckets) {
         if (now - value.start >= RATE_LIMIT_WINDOW_MS) {
-          rateBuckets.delete(key);
+          rateBuckets.delete(bucketKey);
         }
       }
       while (rateBuckets.size >= RATE_LIMIT_MAX_BUCKETS) {
@@ -382,19 +471,19 @@ export function memoryRateLimited(ip, now = Date.now()) {
       }
     }
     bucket = { start: now, count: 0 };
-    rateBuckets.set(ip, bucket);
+    rateBuckets.set(key, bucket);
   }
 
   bucket.count += 1;
   if (bucket.count > RATE_LIMIT_MAX) {
     if (blockedUntil.size >= RATE_LIMIT_MAX_BUCKETS) {
-      for (const [key, until] of blockedUntil) {
+      for (const [blockedKey, until] of blockedUntil) {
         if (now >= until) {
-          blockedUntil.delete(key);
+          blockedUntil.delete(blockedKey);
         }
       }
     }
-    blockedUntil.set(ip, bucket.start + RATE_LIMIT_WINDOW_MS);
+    blockedUntil.set(key, bucket.start + RATE_LIMIT_WINDOW_MS);
     return true;
   }
   return false;
