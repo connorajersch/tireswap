@@ -75,7 +75,6 @@ const loadTurnstile = (): Promise<TurnstileApi> => {
 };
 
 const EmailReminders = ({
-  city,
   cityId,
   province,
   springDay,
@@ -164,8 +163,7 @@ const EmailReminders = ({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           email: email.trim(),
-          city,
-          province: provinceName,
+          city_id: cityId,
           springDate: spring ? springDate : null,
           fallDate: fall ? fallDate : null,
           consent,
@@ -183,6 +181,11 @@ const EmailReminders = ({
       if (!response.ok) {
         if (data?.error === "invalid_email") {
           setResult({ kind: "error", message: "Enter a valid email address." });
+        } else if (data?.error === "invalid_city") {
+          setResult({
+            kind: "error",
+            message: "We couldn't find that location. Please pick a city and try again.",
+          });
         } else if (data?.error === "rate_limited") {
           setResult({
             kind: "error",
