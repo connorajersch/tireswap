@@ -32,7 +32,7 @@ const TOKEN_RANDOM_BYTES: usize = 32;
 /// once; only its hash is persisted.
 pub fn generate_token() -> Result<String, String> {
     let mut bytes = [0u8; TOKEN_RANDOM_BYTES];
-    getrandom::getrandom(&mut bytes).map_err(|e| format!("failed to read random bytes: {}", e))?;
+    getrandom::fill(&mut bytes).map_err(|e| format!("failed to read random bytes: {}", e))?;
     Ok(format!("{}{}", TOKEN_PREFIX, hex_encode(&bytes)))
 }
 

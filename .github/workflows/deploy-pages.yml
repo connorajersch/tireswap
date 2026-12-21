@@ -46,7 +46,7 @@ jobs:
       # Optional warm start: restores the last snapshot when available so the
       # climate update is incremental instead of a full rebuild (~1-2 minutes).
       - name: Restore climate database cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .data/tireswap.db
           key: tireswap-db-${{ github.run_id }}
