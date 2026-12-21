@@ -433,3 +433,45 @@ async fn redirect_for_missing_year_is_recorded_and_not_retried() {
     assert_eq!(stats.years_without_data, 0);
     assert_eq!(redirect_2021.hits(), 1);
 }
+
+#[test]
+fn update_failure_exits_nonzero() {
+    let server = MockServer::start();
+    let _stations = server.mock(|when, then| {
+        when.method("GET").path("/stations");
+        then.status(500).body("upstream unavailable");
+    });
+
+    let dir = std::env::temp_dir().join(format!("tireswap-update-fail-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("tireswap.db");
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_backend"))
+        .arg("--update-db")
+        .arg("--db-path")
+        .arg(&db_path)
+        .env(
+            "TIRESWAP_STATIONS_URL",
+            format!("{}/stations", server.base_url()),
+        )
+        .env(
+            "TIRESWAP_CLIMATE_DATA_URL",
+            format!("{}/data", server.base_url()),
+        )
+        .output()
+        .expect("failed to run backend binary");
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "expected exit code 1, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Error updating database"),
+        "stderr: {stderr}"
+    );
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}

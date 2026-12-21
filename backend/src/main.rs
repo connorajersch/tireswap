@@ -158,7 +158,16 @@ async fn main() {
 
     // Fetch and store stations and climate data if --update-db is passed
     if args.update_db {
-        let aggregator = Aggregator::new(&db);
+        // Endpoint overrides let the integration test point the binary at a local mock.
+        let aggregator = match (
+            std::env::var("TIRESWAP_STATIONS_URL"),
+            std::env::var("TIRESWAP_CLIMATE_DATA_URL"),
+        ) {
+            (Ok(stations_url), Ok(climate_data_url)) => {
+                Aggregator::with_urls(&db, &stations_url, &climate_data_url)
+            }
+            _ => Aggregator::new(&db),
+        };
         let options = UpdateOptions {
             full_refresh: args.full_refresh,
             ..UpdateOptions::default()
@@ -167,6 +176,7 @@ async fn main() {
         println!("\nFetching stations from API...");
         if let Err(e) = aggregator.update(&options).await {
             eprintln!("Error updating database: {}", e);
+            std::process::exit(1);
         }
     }
 
