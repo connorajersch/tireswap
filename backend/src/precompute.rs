@@ -27,6 +27,14 @@ pub const INDEX_VERSION: u32 = 2;
 /// Version of the generated map schema; bump when the shape changes.
 pub const MAP_VERSION: u32 = 1;
 
+/// Maximum share of locations allowed to be missing a summer or winter date
+/// before the static bundle is rejected. A healthy full build (all 3,287
+/// locations against a complete station database) has 0 missing dates; the
+/// 5% allowance covers a handful of remote locations whose nearest stations
+/// lack one season, while still blocking a dateless deploy after a failed
+/// weather update.
+const MAX_MISSING_DATE_PERCENT: usize = 5;
+
 /// Map space the tiles were laid out in (see `scripts/build_map_tiles.mjs`).
 const MAP_WIDTH: u32 = 1000;
 const MAP_HEIGHT: u32 = 860;
@@ -239,6 +247,12 @@ pub fn run(
         }
     }
 
+    let missing_dates = entries
+        .iter()
+        .filter(|entry| entry.summer_day.is_none() || entry.winter_day.is_none())
+        .count();
+    check_date_coverage(entries.len(), missing_dates)?;
+
     let index_file = LocationIndexFile {
         version: INDEX_VERSION,
         locations: entries,
@@ -254,6 +268,22 @@ pub fn run(
 
 fn day_of_year(date: Option<&str>) -> Option<u32> {
     date.and_then(parse_date_to_day_of_year)
+}
+
+/// Reject a bundle when too many locations lack a summer or winter date.
+fn check_date_coverage(total: usize, missing_dates: usize) -> Result<(), String> {
+    if missing_dates * 100 > total * MAX_MISSING_DATE_PERCENT {
+        let share = if total == 0 {
+            0.0
+        } else {
+            missing_dates as f64 * 100.0 / total as f64
+        };
+        return Err(format!(
+            "refusing to write static data: {missing_dates} of {total} locations ({share:.1}%) \
+             are missing a summer or winter date (limit {MAX_MISSING_DATE_PERCENT}%)"
+        ));
+    }
+    Ok(())
 }
 
 /// Parse and validate the map tiles CSV content.
@@ -375,6 +405,10 @@ mod tests {
     fn writes_index_and_one_result_per_location() {
         let db = Database::new_in_memory().unwrap();
         db.initialize_schema().unwrap();
+        db.insert_station(1, &"OTTAWA".to_string(), -75.7, 45.4, None, None)
+            .unwrap();
+        db.upsert_data(1, 2026, Some("2023-04-24"), Some("2023-10-28"), None)
+            .unwrap();
 
         let dir = temp_dir();
         fs::create_dir_all(&dir).unwrap();
@@ -385,7 +419,7 @@ mod tests {
         let stats = run(&db, &csv_path, &out_dir, 5).unwrap();
         assert_eq!(stats.locations, 2);
         assert_eq!(stats.written, 2);
-        assert_eq!(stats.without_station_data, 2);
+        assert_eq!(stats.without_station_data, 0);
 
         let index: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(out_dir.join("locations.json")).unwrap())
@@ -397,15 +431,46 @@ mod tests {
             serde_json::Value::Null
         );
         assert_eq!(index["locations"][1]["postal_code"], "K1A");
+        assert_eq!(index["locations"][0]["summer_day"], 114);
+        assert_eq!(index["locations"][0]["winter_day"], 301);
+        assert_eq!(index["locations"][1]["summer_day"], 114);
+        assert_eq!(index["locations"][1]["winter_day"], 301);
 
         let result: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(out_dir.join("r/c-1.json")).unwrap()).unwrap();
         assert_eq!(result["latitude"], 45.42094);
-        assert!(result["switch_to_summer"].is_null());
-        assert_eq!(result["stations"]["returned"], 0);
+        assert_eq!(result["switch_to_summer"], "April 24");
+        assert_eq!(result["switch_to_winter"], "October 28");
+        assert_eq!(result["stations"]["returned"], 1);
         assert!(out_dir.join("r/f-k1a.json").exists());
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_build_when_locations_are_missing_dates() {
+        let db = Database::new_in_memory().unwrap();
+        db.initialize_schema().unwrap();
+
+        let dir = temp_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let csv_path = dir.join("locations.csv");
+        fs::write(&csv_path, SAMPLE_CSV).unwrap();
+        let out_dir = dir.join("data");
+
+        let err = run(&db, &csv_path, &out_dir, 5).unwrap_err();
+        assert!(err.contains("missing a summer or winter date"), "{err}");
+        assert!(err.contains("2 of 2 locations"), "{err}");
+        assert!(!out_dir.join("locations.json").exists());
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn date_coverage_guard_allows_five_percent_missing() {
+        assert!(check_date_coverage(100, 5).is_ok());
+        assert!(check_date_coverage(100, 6).is_err());
+        assert!(check_date_coverage(3287, 0).is_ok());
     }
 
     #[test]
