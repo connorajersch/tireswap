@@ -13,9 +13,7 @@ const Privacy = () => {
 
         <p>
           TireSwap is a free tool that recommends when to switch between summer and winter
-          tires using Environment and Climate Change Canada data. It is operated by Connor
-          Ajersch in Ontario, Canada. Contact:{" "}
-          <a href="mailto:privacy@tireswap.app">privacy@tireswap.app</a>.
+          tires using Environment and Climate Change Canada data.
         </p>
 
         <div>
@@ -23,16 +21,21 @@ const Privacy = () => {
           <p>
             We use Umami Cloud to count pageviews and actions such as opening the reminder
             panel or downloading calendar dates. The events we send contain an event name,
-            a city identifier (for example, c-6167865), province, and the action type. We
-            do not send your postal code, precise location, search query, email address,
-            or account details.
+            a city identifier (for example, c-6167865), province, whether the search was
+            by city or postal code, and the action type. We do not send your postal code,
+            precise location, search query, email address, or account details.
+          </p>
+          <p>
+            Search runs in your browser against a bundled location list, so your search
+            text never reaches our analytics.
           </p>
           <p>
             Umami does not set cookies. To count visits, it creates a temporary, rotating
             session identifier from a hash of the website ID, IP address, browser user
             agent, and a daily salt. TireSwap can see session-level records in the Umami
             dashboard, but they are not linked to a name, email address, or account.
-            TireSwap does not store your IP address or user agent.
+            TireSwap does not store your IP address or user agent. Umami Cloud keeps
+            analytics data for six months on our current plan.
           </p>
           <p>
             Our host, GitHub, may keep standard server logs, including IP addresses, for
@@ -44,7 +47,20 @@ const Privacy = () => {
             >
               GitHub&apos;s Privacy Statement
             </a>
-            . Cloudflare provides DNS for tireswap.app.
+            . Cloudflare provides DNS for tireswap.app. Results links include the postal
+            code you searched, so GitHub&apos;s server logs may record it. Keep that in
+            mind when sharing a results link.
+          </p>
+          <p>
+            If you use Add to Google Calendar,{" "}
+            <a
+              href="https://policies.google.com/privacy"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Google&apos;s privacy policy
+            </a>{" "}
+            applies. The .ics download is created in your browser.
           </p>
         </div>
 
@@ -53,7 +69,7 @@ const Privacy = () => {
           <ul>
             <li>No accounts, names, email addresses, or phone numbers.</li>
             <li>No cookies or local storage for analytics.</li>
-            <li>No full postal codes or precise coordinates are sent to analytics.</li>
+            <li>No postal codes or coordinates are sent to analytics.</li>
             <li>No cross-site tracking.</li>
           </ul>
         </div>
@@ -61,11 +77,8 @@ const Privacy = () => {
         <div>
           <h2>How we use information</h2>
           <p>
-            We use aggregate counts to understand which cities and pages are used, improve
-            TireSwap, and report usage to sponsors. Sponsor reports contain only totals,
-            such as results views, reminder opens, and calendar exports. We do not sell
-            personal information or share it with sponsors. Sponsor websites have their
-            own privacy policies.
+            We use aggregate counts to see which cities and pages are used and to improve
+            TireSwap. We do not sell personal information.
           </p>
         </div>
 
@@ -113,28 +126,24 @@ const Privacy = () => {
             >
               Commission d&apos;accès à l&apos;information du Québec
             </a>
-            .
-          </p>
-          <p>
-            Contact <a href="mailto:privacy@tireswap.app">privacy@tireswap.app</a> with
-            any request or question.
+            . Use the contact details below for any request or question.
           </p>
         </div>
 
         <div>
           <h2>Changes</h2>
           <p>
-            We will update this policy before adding email reminders, accounts, sponsor
-            click tracking, or other features that collect new information. The
-            &ldquo;last updated&rdquo; date will change when we do.
+            If we change how TireSwap handles information, we&apos;ll update this page and
+            the &ldquo;Last updated&rdquo; date before the change takes effect.
           </p>
         </div>
 
         <div>
           <h2>Contact</h2>
           <p>
-            Connor Ajersch, Ontario, Canada:{" "}
-            <a href="mailto:privacy@tireswap.app">privacy@tireswap.app</a>.
+            Privacy contact:{" "}
+            <a href="mailto:privacy@tireswap.app">privacy@tireswap.app</a>. TireSwap is
+            based in Ontario, Canada.
           </p>
         </div>
       </div>
