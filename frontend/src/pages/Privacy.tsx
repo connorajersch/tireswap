@@ -116,11 +116,11 @@ const Privacy = () => {
           <h2>Email consent and unsubscribe</h2>
           <p>
             We rely on your express consent to send reminder emails. We confirm your
-            address by email before adding you to the reminder list, and every email
+            address by email before adding you to the reminder list. Every reminder email
             includes an unsubscribe link. You can withdraw consent at any time by using
             that link or contacting us. If you opt in to news and offers, you can withdraw
-            that consent separately by contacting us; the unsubscribe link in any email
-            also stops all messages.
+            that consent separately by contacting us; the unsubscribe link in any reminder
+            email also stops all messages.
           </p>
           <p>If you do not confirm your address, you will not receive reminders.</p>
         </div>
@@ -154,7 +154,8 @@ const Privacy = () => {
           <p>
             We honor Do Not Track browser signals. You can also block cloud.umami.is with
             a browser privacy tool; TireSwap will still work. You can unsubscribe from
-            reminder emails at any time using the link in every email or by contacting us.
+            reminder emails at any time using the link in each reminder email or by
+            contacting us.
             Under Canada&apos;s{" "}
             <a
               href="https://laws-lois.justice.gc.ca/eng/acts/P-8.6/"
