@@ -95,10 +95,10 @@ pub fn normalize_postal_fsa(raw: &str) -> Option<String> {
 fn province_code(value: &str) -> Option<&'static str> {
     let normalized = normalize_text(value);
     let upper = normalized.to_uppercase();
-    if upper.len() == 2 {
-        if let Some((code, _)) = PROVINCE_NAMES.iter().find(|(code, _)| *code == upper) {
-            return Some(code);
-        }
+    if upper.len() == 2
+        && let Some((code, _)) = PROVINCE_NAMES.iter().find(|(code, _)| *code == upper)
+    {
+        return Some(code);
     }
     PROVINCE_NAMES
         .iter()
@@ -121,11 +121,11 @@ fn parse_city_query(raw: &str) -> (String, Option<&'static str>) {
     };
     if province.is_none() {
         let tokens: Vec<&str> = name.split(' ').collect();
-        if tokens.len() > 1 {
-            if let Some(code) = province_code(tokens[tokens.len() - 1]) {
-                province = Some(code);
-                name = tokens[..tokens.len() - 1].join(" ");
-            }
+        if tokens.len() > 1
+            && let Some(code) = province_code(tokens[tokens.len() - 1])
+        {
+            province = Some(code);
+            name = tokens[..tokens.len() - 1].join(" ");
         }
     }
     (name, province)
