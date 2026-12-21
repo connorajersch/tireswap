@@ -1,7 +1,8 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import type { SearchLocation } from "../api/client";
+import { getOptimalDates, type SearchLocation } from "../api/client";
 import SearchBox from "../components/SearchBox";
+import { isoDate, parseDay } from "../lib/dates";
 import { shortCityName } from "../lib/place";
 
 const REMINDERS_ENDPOINT =
@@ -50,6 +51,8 @@ const Update = () => {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [saved, setSaved] = useState(false);
+  const [datesLoading, setDatesLoading] = useState(false);
+  const dateRequest = useRef(0);
 
   useEffect(() => {
     document.title = "Update reminders | TireSwap";
@@ -103,10 +106,47 @@ const Update = () => {
     };
   }, [token]);
 
-  const onPickCity = (location: SearchLocation) => {
+  const onPickCity = async (location: SearchLocation) => {
+    const ticket = ++dateRequest.current;
     setCityId(location.data_id ?? "");
     setCityLabel(locationLabel(location));
     setSaveError("");
+    if (!location.data_id) {
+      return;
+    }
+    setDatesLoading(true);
+    try {
+      const data = await getOptimalDates(location.lat, location.lon, {
+        dataId: location.data_id,
+      });
+      if (ticket !== dateRequest.current) {
+        return;
+      }
+      const springDay = parseDay(data.switch_to_summer);
+      const fallDay = parseDay(data.switch_to_winter);
+      const now = new Date();
+      if (springDay != null) {
+        setSpringDate((previous) => (previous ? isoDate(springDay, now) : previous));
+      }
+      if (fallDay != null) {
+        setFallDate((previous) => (previous ? isoDate(fallDay, now) : previous));
+      }
+      if (springDay == null || fallDay == null) {
+        setSaveError(
+          "We don't have both swap dates for that place. Pick a nearby city or adjust the dates yourself.",
+        );
+      }
+    } catch {
+      if (ticket === dateRequest.current) {
+        setSaveError(
+          "We couldn't load the typical dates for that place. Adjust the dates yourself and try again.",
+        );
+      }
+    } finally {
+      if (ticket === dateRequest.current) {
+        setDatesLoading(false);
+      }
+    }
   };
 
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -222,7 +262,15 @@ const Update = () => {
                   To change it, search for your new city or postal code and pick it from
                   the suggestions.
                 </p>
-                <SearchBox variant="header" onPick={onPickCity} />
+                <SearchBox
+                  variant="header"
+                  onPick={(location) => void onPickCity(location)}
+                />
+                {datesLoading && (
+                  <p className="update-city-hint" role="status">
+                    Loading the typical dates for that place...
+                  </p>
+                )}
               </div>
 
               <fieldset className="email-seasons">
@@ -262,8 +310,16 @@ const Update = () => {
                 at most two reminder emails a year.
               </p>
 
-              <button type="submit" className="email-submit" disabled={saving}>
-                {saving ? "Saving..." : "Save reminder changes"}
+              <button
+                type="submit"
+                className="email-submit"
+                disabled={saving || datesLoading}
+              >
+                {saving
+                  ? "Saving..."
+                  : datesLoading
+                    ? "Updating dates..."
+                    : "Save reminder changes"}
               </button>
             </form>
           </div>
