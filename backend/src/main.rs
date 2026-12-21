@@ -56,6 +56,10 @@ struct Args {
     #[arg(long, default_value = "3000")]
     port: u16,
 
+    /// Host address to bind the API server to (use 0.0.0.0 to allow LAN access)
+    #[arg(long, default_value = "127.0.0.1")]
+    host: String,
+
     /// Database file path
     #[arg(long, default_value = "tireswap.db")]
     db_path: String,
@@ -152,7 +156,7 @@ async fn main() {
 
     // If serve mode is enabled, start the API server
     if args.serve {
-        run_server(db, args.port, Path::new(&args.locations)).await;
+        run_server(db, &args.host, args.port, Path::new(&args.locations)).await;
         return;
     }
 
@@ -215,7 +219,7 @@ async fn main() {
 }
 
 /// Run the API server
-async fn run_server(db: Database, port: u16, locations_path: &Path) {
+async fn run_server(db: Database, host: &str, port: u16, locations_path: &Path) {
     let locations = match precompute::read_locations(locations_path) {
         Ok(locations) => locations,
         Err(e) => {
@@ -231,7 +235,7 @@ async fn run_server(db: Database, port: u16, locations_path: &Path) {
     };
     let app = create_router(state);
 
-    let addr = format!("0.0.0.0:{}", port);
+    let addr = format!("{}:{}", host, port);
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .expect("Failed to bind to address");
