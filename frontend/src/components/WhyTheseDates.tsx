@@ -132,7 +132,8 @@ const WhyTheseDates = forwardRef<HTMLElement, WhyTheseDatesProps>(
 
           <footer>
             Weather data from Environment and Climate Change Canada. Place names from{" "}
-            <a href="https://www.geonames.org/">GeoNames</a>, CC BY 4.0.
+            <a href="https://www.geonames.org/">GeoNames</a>, CC BY 4.0.{" "}
+            <a href="https://github.com/connorajersch/tireswap">Source on GitHub</a>.
           </footer>
         </div>
       </section>
