@@ -56,7 +56,7 @@ Cloudflare Worker that accepts email reminder signups from `tireswap.app` and cr
    renders the Turnstile widget.
 
 `wrangler.toml` also defines the `RATE_LIMITER` binding (10 requests per 60 seconds per
-client IP, global scope). A WAF rate limiting rule on `api.tireswap.app` is optional as
+client IP, per Cloudflare data centre). A WAF rate limiting rule on `api.tireswap.app` is optional as
 an additional layer.
 
 ## Local testing
