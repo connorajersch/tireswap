@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Navigate, useSearchParams } from "react-router-dom";
-import { type OptimalDatesResponse, getOptimalDates } from "../api/client";
+import { type OptimalDatesResponse, dataMode, getOptimalDates } from "../api/client";
 import { errorMessage } from "../api/errors";
+import { locationById } from "../api/staticClient";
 import Reminders from "../components/Reminders";
 import WhyTheseDates from "../components/WhyTheseDates";
 import { trackEvent } from "../lib/analytics";
@@ -13,7 +14,13 @@ import {
   makeSeason,
   parseDay,
 } from "../lib/dates";
-import { type Place, cityOf, placeFromParams, provinceOf } from "../lib/place";
+import {
+  type Place,
+  cityOf,
+  placeFromLocation,
+  placeFromParams,
+  provinceOf,
+} from "../lib/place";
 import { TYPICAL_SEASON } from "../lib/wheel";
 import { useShell, useWheelState } from "../lib/wheelContext";
 
@@ -155,13 +162,35 @@ const DateCard = ({
 const Results = () => {
   const [searchParams] = useSearchParams();
   const query = searchParams.toString();
-  const place = useMemo(() => placeFromParams(new URLSearchParams(query)), [query]);
+  const [place, setResolvedPlace] = useState<Place | null>(() =>
+    placeFromParams(new URLSearchParams(query)),
+  );
   const { wheel, setPlace } = useShell();
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [reminding, setReminding] = useState(false);
   const whyRef = useRef<HTMLElement>(null);
   const trackedLoad = useRef<string | null>(null);
+
+  // With a data id, the place name comes from locations.json, never from the URL.
+  useEffect(() => {
+    const base = placeFromParams(new URLSearchParams(query));
+    setResolvedPlace(base);
+    if (!base?.dataId || dataMode !== "static") {
+      return undefined;
+    }
+    let cancelled = false;
+    locationById(base.dataId)
+      .then((location) => {
+        if (!cancelled && location) {
+          setResolvedPlace(placeFromLocation(location));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [query]);
 
   useEffect(() => {
     if (!place) {

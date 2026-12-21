@@ -14,11 +14,26 @@ export type Place = {
 export const shortCityName = (name: string): string =>
   name.replace(/\s*\(.*\)/, "").trim();
 
+const MAX_LABEL_LENGTH = 80;
+
+/** Letters, numbers and the punctuation that appears in place names; everything else becomes a space. */
+const UNSAFE_LABEL_CHARS = /[^\p{L}\p{M}\p{N} ,.'()/&\u2013\u2019\u0021-]/gu;
+
+/** Clean a place label taken from the URL: drop control characters, odd symbols and excess length. */
+export const sanitizePlaceLabel = (raw: string): string =>
+  Array.from(raw.replace(UNSAFE_LABEL_CHARS, " ").replace(/\s+/g, " ").trim())
+    .slice(0, MAX_LABEL_LENGTH)
+    .join("")
+    .trim();
+
+const coordinateLabel = (lat: number, lon: number): string =>
+  `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+
 export const placeFromLocation = (location: SearchLocation): Place => ({
   label:
     [shortCityName(location.city ?? ""), location.province].filter(Boolean).join(", ") ||
     location.postal_code ||
-    `${location.lat.toFixed(4)}, ${location.lon.toFixed(4)}`,
+    coordinateLabel(location.lat, location.lon),
   lat: location.lat,
   lon: location.lon,
   postalCode: location.postal_code,
@@ -49,13 +64,19 @@ export const placeFromParams = (params: URLSearchParams): Place | null => {
   if (!latitude || !longitude || Number.isNaN(lat) || Number.isNaN(lon)) {
     return null;
   }
+  const rawDataId = params.get("data_id");
+  const dataId = rawDataId && /^[a-z0-9-]{1,64}$/.test(rawDataId) ? rawDataId : null;
   return {
+    // With a data id the label comes from locations.json; never render URL text as the place name.
     // Links from before the redesign can carry the long postal area name.
-    label: shortCityName(params.get("location") ?? "") || "your location",
+    label: dataId
+      ? coordinateLabel(lat, lon)
+      : sanitizePlaceLabel(shortCityName(params.get("location") ?? "")) ||
+        "your location",
     lat,
     lon,
     postalCode: params.get("postalCode"),
-    dataId: params.get("data_id"),
+    dataId,
   };
 };
 
