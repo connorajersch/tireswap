@@ -17,10 +17,16 @@ Cloudflare Worker that accepts email reminder signups from `tireswap.app` and cr
    npx wrangler login
    ```
 
-3. Store the EmailOctopus API key and list ID as Worker secrets:
+3. Store the EmailOctopus API key as a Worker secret:
 
    ```bash
    npx wrangler secret put EMAILOCTOPUS_API_KEY
+   ```
+
+   The Worker will look up the list named `TireSwap reminders` automatically. If you
+   want to pin a specific list ID, also run:
+
+   ```bash
    npx wrangler secret put EMAILOCTOPUS_LIST_ID
    ```
 

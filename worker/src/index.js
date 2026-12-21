@@ -13,6 +13,7 @@ const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 const RATE_LIMIT_MAX = 20;
 
 const rateBuckets = new Map();
+let cachedList = null;
 
 export default {
   async fetch(request, env) {
@@ -100,7 +101,7 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
     return json({ error: "rate_limited" }, 429, cors, { "Retry-After": "600" });
   }
 
-  if (!env.EMAILOCTOPUS_API_KEY || !env.EMAILOCTOPUS_LIST_ID) {
+  if (!env.EMAILOCTOPUS_API_KEY) {
     console.error("emailoctopus_config_missing");
     return json({ error: "not_configured" }, 500, cors);
   }
@@ -142,12 +143,12 @@ async function subscribeWithEmailOctopus({
     /\/+$/,
     "",
   );
-  const listId = encodeURIComponent(env.EMAILOCTOPUS_LIST_ID);
   const headers = {
     Authorization: `Bearer ${env.EMAILOCTOPUS_API_KEY}`,
     "Content-Type": "application/json",
     Accept: "application/json",
   };
+  const listId = encodeURIComponent(await resolveListId(env, fetchImpl, base, headers));
 
   const baseFields = {
     City: city,
@@ -216,6 +217,29 @@ async function subscribeWithEmailOctopus({
   }
 
   return "pending";
+}
+
+async function resolveListId(env, fetchImpl, base, headers) {
+  if (env.EMAILOCTOPUS_LIST_ID) {
+    return env.EMAILOCTOPUS_LIST_ID;
+  }
+  const wantedName = env.EMAILOCTOPUS_LIST_NAME || "TireSwap reminders";
+  if (cachedList && cachedList.base === base && cachedList.name === wantedName) {
+    return cachedList.id;
+  }
+  const response = await fetchImpl(`${base}/lists`, { method: "GET", headers });
+  if (!response.ok) {
+    throw new Error(`lists_${response.status}`);
+  }
+  const data = await response.json().catch(() => null);
+  const list = Array.isArray(data?.data)
+    ? data.data.find((item) => item && item.name === wantedName)
+    : null;
+  if (!list || typeof list.id !== "string") {
+    throw new Error("list_not_found");
+  }
+  cachedList = { base, name: wantedName, id: list.id };
+  return list.id;
 }
 
 function parseOrigins(value) {

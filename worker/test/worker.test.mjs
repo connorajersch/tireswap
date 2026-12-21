@@ -178,6 +178,27 @@ test("rejects oversized bodies", async () => {
   assert.equal(fetchImpl.calls.length, 0);
 });
 
+test("finds the TireSwap reminders list by name when no list ID is configured", async () => {
+  const fetchImpl = mockFetch([
+    {
+      status: 200,
+      body: { data: [{ id: "auto-list", name: "TireSwap reminders" }] },
+    },
+    { status: 201, body: { status: "pending" } },
+  ]);
+  const response = await handleRequest(
+    makeRequest(),
+    { ...env, EMAILOCTOPUS_LIST_ID: "" },
+    fetchImpl,
+  );
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).state, "confirmation_sent");
+  assert.equal(fetchImpl.calls.length, 2);
+  assert.equal(fetchImpl.calls[0].url, "https://api.emailoctopus.com/lists");
+  assert.equal(fetchImpl.calls[0].init.method, "GET");
+  assert.equal(fetchImpl.calls[1].url, "https://api.emailoctopus.com/lists/auto-list/contacts");
+});
+
 test("reports missing configuration", async () => {
   const fetchImpl = mockFetch([]);
   const response = await handleRequest(makeRequest(), { ...env, EMAILOCTOPUS_API_KEY: "" }, fetchImpl);
