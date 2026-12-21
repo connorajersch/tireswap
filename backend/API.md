@@ -233,7 +233,7 @@ If an error occurs, the API returns an error response:
 
 ### Search For City Or Canadian Postal Code
 
-Resolve a city name or Canadian postal code to coordinates and basic location metadata.
+Resolve a city name or Canadian postal code to coordinates and basic location metadata by matching against the GeoNames index in `backend/data/locations.csv` (the same file the static build uses). No external geocoding service is called.
 
 **Endpoint:** `GET /api/search`
 
@@ -241,22 +241,22 @@ Resolve a city name or Canadian postal code to coordinates and basic location me
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `query` | string | Yes | - | City name or Canadian postal code (e.g., `Toronto`, `M5V 2T6`) |
+| `query` | string | Yes | - | City name, `City, PROVINCE`, or Canadian postal code (e.g., `Toronto`, `Montreal, QC`, `M5V 2T6`) |
 
 **Response:**
 
 ```json
 {
   "query": "Toronto",
-  "normalized_query": "Toronto",
+  "normalized_query": "toronto",
   "results": [
     {
       "city": "Toronto",
-      "province": "Ontario",
-      "postal_code": "M5V 2T6",
-      "lat": 43.653226,
-      "lon": -79.3831843,
-      "source": "google_maps"
+      "province": "ON",
+      "lat": 43.65333,
+      "lon": -79.38389,
+      "source": "geonames",
+      "data_id": "c-6167865"
     }
   ]
 }
@@ -265,14 +265,20 @@ Resolve a city name or Canadian postal code to coordinates and basic location me
 **Response Fields:**
 
 - `query`: The original query string
-- `normalized_query`: Normalized query string used for lookup
-- `results`: List of location matches (currently returns the top match)
-- `city`: City or municipality name (when available)
-- `province`: Province/territory name (when available)
-- `postal_code`: Postal code if returned by the provider
+- `normalized_query`: Query form used for matching (folded lowercase city name, or the 3-character FSA for postal codes)
+- `results`: Matching locations (up to 10 cities, ranked by match quality then population; postal codes return their FSA entry)
+- `city`: City name, or the FSA area description for postal codes
+- `province`: Two-letter province or territory code
+- `postal_code`: FSA for postal matches; omitted for cities
 - `lat`: Latitude
 - `lon`: Longitude
-- `source`: Geocoding provider identifier (`google_maps` or `nominatim`)
+- `source`: Always `geonames`
+- `data_id`: GeoNames location id from `backend/data/locations.csv`
+
+**Matching Rules:**
+
+- Postal codes: 3-character FSA or 6-character full code, case and spaces ignored; resolved to the FSA centroid.
+- City names: accent-insensitive (`Montreal` matches `Montréal`), exact match ranks ahead of prefix, word-prefix, and substring matches; `City, ON` and `City ON` forms filter by province.
 
 **Example Requests:**
 
@@ -305,7 +311,6 @@ curl -H "Authorization: Bearer $TIRESWAP_TOKEN" \
 - `401 Unauthorized`: Missing, malformed, unknown, or revoked bearer token
 - `404 Not Found`: No matching location
 - `429 Too Many Requests`: Token's per-minute rate limit exceeded (see `Retry-After`)
-- `502 Bad Gateway`: Upstream geocoder error
 
 **Error Codes:**
 
@@ -313,10 +318,8 @@ curl -H "Authorization: Bearer $TIRESWAP_TOKEN" \
 - `UNAUTHORIZED`: Missing or invalid API token
 - `RATE_LIMITED`: Token is over its per-minute request limit
 - `NOT_FOUND`: No results for the query
-- `GEOCODE_FAILED`: Upstream geocoder request failure
 
-**Provider Notes:**
+**Data Notes:**
 
-- Geocoding uses the Google Geocoding API when `GOOGLE_MAPS_API_KEY`, `TIRESWAP_GOOGLE_MAPS_API_KEY`, or `GMAPS_API_KEY` is set in the backend environment (or `.env`, loaded with dotenvy).
-- Without a Google key, geocoding falls back to OpenStreetMap Nominatim (`source: "nominatim"`). Respect their usage policy and rate limits (1 request/second); set `TIRESWAP_NOMINATIM_UA` to customize the User-Agent header.
-- The API caches successful results in memory for 1 hour to reduce upstream calls.
+- Locations come from `backend/data/locations.csv` (GeoNames, CC BY 4.0), loaded at server startup. Use `--locations <PATH>` to point the server at another file.
+- Results are computed in memory per request; there is no upstream call and no response cache.

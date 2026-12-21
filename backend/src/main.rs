@@ -44,7 +44,7 @@ struct Args {
     #[arg(long, value_name = "DIR", conflicts_with_all = ["serve", "update_db", "create_token", "list_tokens", "revoke_token"])]
     precompute: Option<String>,
 
-    /// Locations CSV used by --precompute
+    /// Locations CSV used by --precompute and the API server's /api/search
     #[arg(long, value_name = "PATH", default_value = "backend/data/locations.csv")]
     locations: String,
 
@@ -79,7 +79,6 @@ struct Args {
 
 #[tokio::main]
 async fn main() {
-    let _ = dotenvy::dotenv();
     let args = Args::parse();
 
     // Initialize database
@@ -153,7 +152,7 @@ async fn main() {
 
     // If serve mode is enabled, start the API server
     if args.serve {
-        run_server(db, args.port).await;
+        run_server(db, args.port, Path::new(&args.locations)).await;
         return;
     }
 
@@ -216,27 +215,18 @@ async fn main() {
 }
 
 /// Run the API server
-async fn run_server(db: Database, port: u16) {
-    let db_arc = Arc::new(db);
-    let user_agent = std::env::var("TIRESWAP_NOMINATIM_UA")
-        .unwrap_or_else(|_| "TireSwap/0.1 (tireswap backend)".to_string());
-    let geocode_client = reqwest::Client::builder()
-        .user_agent(user_agent)
-        .build()
-        .expect("Failed to build geocoding client");
-    let geocode_api_key = std::env::var("GOOGLE_MAPS_API_KEY")
-        .or_else(|_| std::env::var("TIRESWAP_GOOGLE_MAPS_API_KEY"))
-        .or_else(|_| std::env::var("GMAPS_API_KEY"))
-        .ok();
-    let using_google = geocode_api_key.is_some();
-
+async fn run_server(db: Database, port: u16, locations_path: &Path) {
+    let locations = match precompute::read_locations(locations_path) {
+        Ok(locations) => locations,
+        Err(e) => {
+            eprintln!("Error loading locations CSV: {}", e);
+            std::process::exit(1);
+        }
+    };
+    let location_count = locations.len();
     let state = AppState {
-        db: db_arc,
-        geocode_client,
-        geocode_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-        google_base_url: "https://maps.googleapis.com".to_string(),
-        nominatim_base_url: "https://nominatim.openstreetmap.org".to_string(),
-        geocode_api_key,
+        db: Arc::new(db),
+        locations: Arc::new(locations),
         rate_limiter: Arc::new(RateLimiter::new()),
     };
     let app = create_router(state);
@@ -252,11 +242,11 @@ async fn run_server(db: Database, port: u16) {
         "   Optimal dates: http://{}/api/optimal-dates?latitude=<lat>&longitude=<lon>",
         addr
     );
-    if using_google {
-        println!("   Geocoding: Google Maps");
-    } else {
-        println!("   Geocoding: OpenStreetMap Nominatim (no Google Maps API key set)");
-    }
+    println!(
+        "   Search: {} GeoNames locations from {}",
+        location_count,
+        locations_path.display()
+    );
     println!(
         "   Auth: Bearer token required on /api/* (manage with --create-token/--list-tokens/--revoke-token)"
     );

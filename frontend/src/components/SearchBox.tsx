@@ -14,8 +14,8 @@ import { shortCityName } from "../lib/place";
 const MAX_OPTIONS = 6;
 
 /**
- * Static builds search a local index, so they can suggest on every keystroke. Against
- * the API each lookup is a geocoding call, so that mode waits for submit.
+ * Static builds search an in-memory index, so they can suggest on every keystroke.
+ * Against the API each lookup is a server round trip, so that mode waits for submit.
  */
 const liveSuggestions = dataMode === "static";
 
