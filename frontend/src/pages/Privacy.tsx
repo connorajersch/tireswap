@@ -65,9 +65,36 @@ const Privacy = () => {
         </div>
 
         <div>
+          <h2>Email reminders</h2>
+          <p>
+            Email reminders are optional. If you sign up, we collect your email address,
+            city, province, the spring and/or fall swap dates you choose, whether you also
+            opted in to occasional news and offers, the source of your signup, and records
+            of your consent, including signup and confirmation times.
+          </p>
+          <p>
+            We use this information to send the reminders you requested, confirm your
+            subscription, manage your preferences, and prevent abuse. Our email provider
+            may also log your IP address, browser details, and timestamps for security and
+            deliverability. We do not collect your postal code, precise location, or search
+            query for the email list.
+          </p>
+          <p>
+            We keep your reminder information while you are subscribed. If you unsubscribe
+            or ask us to delete it, we remove you from the active list and keep only the
+            minimum needed to honor your unsubscribe request, unless a longer period is
+            required by law.
+          </p>
+        </div>
+
+        <div>
           <h2>What we do not collect</h2>
           <ul>
-            <li>No accounts, names, email addresses, or phone numbers.</li>
+            <li>No accounts, names, or phone numbers.</li>
+            <li>
+              No email addresses from website visitors unless you sign up for email
+              reminders or contact us.
+            </li>
             <li>No cookies or local storage for analytics.</li>
             <li>No postal codes or coordinates are sent to analytics.</li>
             <li>No cross-site tracking.</li>
@@ -78,8 +105,24 @@ const Privacy = () => {
           <h2>How we use information</h2>
           <p>
             We use aggregate counts to see which cities and pages are used and to improve
-            TireSwap. We do not sell personal information.
+            TireSwap. We use reminder information to send the emails you asked for and
+            manage your subscription. If you opted in separately, we may also use your
+            email to send occasional TireSwap news and offers. We do not sell or rent
+            personal information.
           </p>
+        </div>
+
+        <div>
+          <h2>Email consent and unsubscribe</h2>
+          <p>
+            We rely on your express consent to send reminder emails. We confirm your
+            address by email before adding you to the reminder list, and every email
+            includes an unsubscribe link. You can withdraw consent at any time by using
+            that link or contacting us. If you opt in to news and offers, you can withdraw
+            that consent separately by contacting us; the unsubscribe link in any email
+            also stops all messages.
+          </p>
+          <p>If you do not confirm your address, you will not receive reminders.</p>
         </div>
 
         <div>
@@ -90,8 +133,19 @@ const Privacy = () => {
             <a href="https://umami.is/dpa" target="_blank" rel="noopener noreferrer">
               Umami&apos;s Data Processing Agreement
             </a>
-            . GitHub provides hosting. Cloudflare provides DNS. These providers may
-            process data outside Canada.
+            .{" "}
+            <a
+              href="https://emailoctopus.com/legal/privacy"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              EmailOctopus
+            </a>{" "}
+            (Three Hearts Digital Ltd., UK) provides email delivery and stores contact
+            lists with Amazon Web Services in the European Union, primarily Ireland; emails
+            are sent from the EU. EmailOctopus acts as our processor under its data
+            processing terms. GitHub provides hosting. Cloudflare provides DNS and email
+            routing. These providers may process data outside Canada.
           </p>
         </div>
 
@@ -99,7 +153,9 @@ const Privacy = () => {
           <h2>Your choices and rights</h2>
           <p>
             We honor Do Not Track browser signals. You can also block cloud.umami.is with
-            a browser privacy tool; TireSwap will still work. Under Canada&apos;s{" "}
+            a browser privacy tool; TireSwap will still work. You can unsubscribe from
+            reminder emails at any time using the link in every email or by contacting us.
+            Under Canada&apos;s{" "}
             <a
               href="https://laws-lois.justice.gc.ca/eng/acts/P-8.6/"
               target="_blank"
@@ -116,9 +172,10 @@ const Privacy = () => {
               Quebec&apos;s Law 25
             </a>
             , you may have rights to access, correct, or delete personal information,
-            withdraw consent, or ask questions. Because we do not collect contact details
-            or account information, we may not be able to identify you in aggregate
-            analytics data. Quebec residents may also contact the{" "}
+            withdraw consent, or ask questions. We can identify your reminder subscription
+            by email; aggregate analytics data is not linked to your email or account, so
+            we may not be able to identify you there. Quebec residents may also contact
+            the{" "}
             <a
               href="https://www.cai.gouv.qc.ca/"
               target="_blank"
@@ -144,6 +201,10 @@ const Privacy = () => {
             Privacy contact:{" "}
             <a href="mailto:privacy@tireswap.app">privacy@tireswap.app</a>. TireSwap is
             based in Ontario, Canada.
+          </p>
+          <p>
+            Mailing address: TireSwap, 6-2160 Highway 7, Suite 627, Vaughan, ON L4K 1W6,
+            Canada.
           </p>
         </div>
       </div>
