@@ -232,11 +232,16 @@ async function resolveListId(env, fetchImpl, base, headers) {
     throw new Error(`lists_${response.status}`);
   }
   const data = await response.json().catch(() => null);
-  const list = Array.isArray(data?.data)
-    ? data.data.find((item) => item && item.name === wantedName)
-    : null;
-  if (!list || typeof list.id !== "string") {
-    throw new Error("list_not_found");
+  const lists = Array.isArray(data?.data)
+    ? data.data.filter((item) => item && typeof item.id === "string")
+    : [];
+  const normalized = (name) => name.trim().toLowerCase();
+  const wanted = normalized(wantedName);
+  const list =
+    lists.find((item) => normalized(String(item.name ?? "")) === wanted) ||
+    (lists.length === 1 ? lists[0] : null);
+  if (!list) {
+    throw new Error(`list_not_found:${lists.length}`);
   }
   cachedList = { base, name: wantedName, id: list.id };
   return list.id;

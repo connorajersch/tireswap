@@ -182,7 +182,7 @@ test("finds the TireSwap reminders list by name when no list ID is configured", 
   const fetchImpl = mockFetch([
     {
       status: 200,
-      body: { data: [{ id: "auto-list", name: "TireSwap reminders" }] },
+      body: { data: [{ id: "auto-list", name: "tireswap reminders" }] },
     },
     { status: 201, body: { status: "pending" } },
   ]);
