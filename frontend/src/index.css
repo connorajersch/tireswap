@@ -1113,6 +1113,32 @@ button:disabled {
   font-weight: 700;
 }
 
+.update-page .update-city {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.update-page .update-city-current {
+  font-size: 16px;
+  color: #ffffff;
+}
+
+.update-page .update-city-hint {
+  font-size: 14px;
+  color: var(--muted-on-ink);
+}
+
+.update-page .search-header {
+  flex: 1 1 auto;
+  width: 100%;
+}
+
+.update-page .search-header .search-menu {
+  width: 100%;
+}
+
 .update-page .email-note {
   color: var(--muted-on-ink);
 }

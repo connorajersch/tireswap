@@ -1,5 +1,8 @@
 import { type FormEvent, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import type { SearchLocation } from "../api/client";
+import SearchBox from "../components/SearchBox";
+import { shortCityName } from "../lib/place";
 
 const REMINDERS_ENDPOINT =
   import.meta.env.VITE_REMINDERS_ENDPOINT || "https://api.tireswap.app/subscribe";
@@ -11,9 +14,15 @@ type Subscriber = {
   email: string;
   city: string;
   province: string;
+  cityId: string | null;
   springDate: string | null;
   fallDate: string | null;
 };
+
+const locationLabel = (location: SearchLocation): string =>
+  [shortCityName(location.city ?? ""), location.province].filter(Boolean).join(", ") ||
+  location.postal_code ||
+  `${location.lat.toFixed(4)}, ${location.lon.toFixed(4)}`;
 
 const linkErrorMessage = (error?: string): string => {
   if (error === "not_subscribed") {
@@ -34,8 +43,8 @@ const Update = () => {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [subscriber, setSubscriber] = useState<Subscriber | null>(null);
-  const [city, setCity] = useState("");
-  const [province, setProvince] = useState("");
+  const [cityId, setCityId] = useState("");
+  const [cityLabel, setCityLabel] = useState("");
   const [springDate, setSpringDate] = useState("");
   const [fallDate, setFallDate] = useState("");
   const [saving, setSaving] = useState(false);
@@ -71,12 +80,13 @@ const Update = () => {
           email: data.email,
           city: data.city ?? "",
           province: data.province ?? "",
+          cityId: data.cityId ?? null,
           springDate: data.springDate ?? null,
           fallDate: data.fallDate ?? null,
         };
         setSubscriber(current);
-        setCity(current.city);
-        setProvince(current.province);
+        setCityId(current.cityId ?? "");
+        setCityLabel([current.city, current.province].filter(Boolean).join(", "));
         setSpringDate(current.springDate ?? "");
         setFallDate(current.fallDate ?? "");
       } catch {
@@ -93,8 +103,18 @@ const Update = () => {
     };
   }, [token]);
 
+  const onPickCity = (location: SearchLocation) => {
+    setCityId(location.data_id ?? "");
+    setCityLabel(locationLabel(location));
+    setSaveError("");
+  };
+
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!cityId) {
+      setSaveError("Search for and pick your city or postal code from the suggestions.");
+      return;
+    }
     if (!springDate && !fallDate) {
       setSaveError(
         "Choose at least one reminder date, or leave a date empty to stop that season.",
@@ -109,8 +129,7 @@ const Update = () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           token,
-          city: city.trim(),
-          province: province.trim(),
+          city_id: cityId,
           springDate: springDate || null,
           fallDate: fallDate || null,
         }),
@@ -123,9 +142,9 @@ const Update = () => {
         if (data?.error === "invalid_token") {
           setSaveError(linkErrorMessage("invalid_token"));
         } else if (data?.error === "invalid_city") {
-          setSaveError("Enter a city.");
+          setSaveError("Choose a city or postal code from the suggestions.");
         } else if (data?.error === "invalid_date") {
-          setSaveError("Enter valid reminder dates.");
+          setSaveError("Enter valid reminder dates within the next 13 months.");
         } else if (data?.error === "no_dates") {
           setSaveError("Choose at least one reminder date.");
         } else if (data?.error === "not_subscribed") {
@@ -140,8 +159,8 @@ const Update = () => {
       if (subscriber) {
         setSubscriber({
           ...subscriber,
-          city: city.trim(),
-          province: province.trim().toUpperCase(),
+          city: cityLabel,
+          cityId,
           springDate: springDate || null,
           fallDate: fallDate || null,
         });
@@ -177,9 +196,8 @@ const Update = () => {
             <strong>Reminder updated</strong>
             <p>
               We saved {subscriber.city}
-              {subscriber.province ? `, ${subscriber.province}` : ""} for{" "}
-              {subscriber.email}. No need to confirm again; the change applies to your
-              next reminder.
+              {subscriber.email ? ` for ${subscriber.email}` : ""}. No need to confirm
+              again; the change applies to your next reminder.
             </p>
             <p className="update-home-link">
               <Link to="/">Back to TireSwap</Link>
@@ -195,35 +213,17 @@ const Update = () => {
               confirmation email.
             </p>
             <form onSubmit={onSubmit}>
-              <label className="email-field" htmlFor="update-city">
-                City
-                <input
-                  id="update-city"
-                  name="city"
-                  type="text"
-                  autoComplete="address-level2"
-                  maxLength={80}
-                  value={city}
-                  onChange={(event) => setCity(event.target.value)}
-                  required
-                  disabled={saving}
-                />
-              </label>
-
-              <label className="email-field" htmlFor="update-province">
-                Province
-                <input
-                  id="update-province"
-                  name="province"
-                  type="text"
-                  autoComplete="address-level1"
-                  maxLength={20}
-                  placeholder="ON"
-                  value={province}
-                  onChange={(event) => setProvince(event.target.value)}
-                  disabled={saving}
-                />
-              </label>
+              <div className="update-city">
+                <p className="update-city-current">
+                  <strong>City:</strong>{" "}
+                  {cityLabel || "Pick your city or postal code below."}
+                </p>
+                <p className="update-city-hint">
+                  To change it, search for your new city or postal code and pick it from
+                  the suggestions.
+                </p>
+                <SearchBox variant="header" onPick={onPickCity} />
+              </div>
 
               <fieldset className="email-seasons">
                 <legend>Remind me before</legend>

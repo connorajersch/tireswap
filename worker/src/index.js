@@ -1,3 +1,4 @@
+import { LOCATIONS } from "./locations.js";
 import { md5Hex } from "./md5.js";
 import { signUpdateToken, verifyUpdateToken } from "./update-token.js";
 
@@ -92,18 +93,19 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
     return json({ error: "invalid_email" }, 400, cors);
   }
 
-  const city = cleanText(input.city, 80);
-  if (!city) {
+  const location = resolveLocation(input.city_id);
+  if (!location) {
     return json({ error: "invalid_city" }, 400, cors);
   }
+  const { city, province } = location;
 
-  const province = cleanText(input.province, 20).toUpperCase();
   const springDate = input.springDate == null ? null : String(input.springDate);
   const fallDate = input.fallDate == null ? null : String(input.fallDate);
+  const now = Date.now();
 
   if (
-    (springDate !== null && !isValidDate(springDate)) ||
-    (fallDate !== null && !isValidDate(fallDate))
+    (springDate !== null && !isValidReminderDate(springDate, now)) ||
+    (fallDate !== null && !isValidReminderDate(fallDate, now))
   ) {
     return json({ error: "invalid_date" }, 400, cors);
   }
@@ -269,16 +271,17 @@ async function handleUpdateRequest({ request, env, fetchImpl, input, cors, save 
 
   let update;
   if (save) {
-    const city = cleanText(input.city, 80);
-    if (!city) {
+    const location = resolveLocation(input.city_id);
+    if (!location) {
       return json({ error: "invalid_city" }, 400, cors);
     }
-    const province = cleanText(input.province, 20).toUpperCase();
+    const { city, province } = location;
     const springDate = input.springDate == null ? null : String(input.springDate);
     const fallDate = input.fallDate == null ? null : String(input.fallDate);
+    const now = Date.now();
     if (
-      (springDate !== null && !isValidDate(springDate)) ||
-      (fallDate !== null && !isValidDate(fallDate))
+      (springDate !== null && !isValidReminderDate(springDate, now)) ||
+      (fallDate !== null && !isValidReminderDate(fallDate, now))
     ) {
       return json({ error: "invalid_date" }, 400, cors);
     }
@@ -343,12 +346,15 @@ async function updateContactWithEmailOctopus({ env, fetchImpl, email, update }) 
     const fields = contact.fields && typeof contact.fields === "object" ? contact.fields : {};
     const fieldDate = (value) =>
       typeof value === "string" && isValidDate(value) ? value : null;
+    const city = typeof fields.City === "string" ? fields.City : "";
+    const province = typeof fields.Province === "string" ? fields.Province : "";
     return {
       body: {
         ok: true,
         email,
-        city: typeof fields.City === "string" ? fields.City : "",
-        province: typeof fields.Province === "string" ? fields.Province : "",
+        city,
+        province,
+        cityId: matchingLocationId(city, province),
         springDate: fieldDate(fields.SpringDate),
         fallDate: fieldDate(fields.FallDate),
       },
@@ -481,15 +487,37 @@ function isValidEmail(email) {
   return email.length >= 3 && email.length <= 254 && EMAIL_RE.test(email);
 }
 
-function cleanText(value, maxLength) {
-  if (typeof value !== "string") {
-    return "";
+function matchingLocationId(city, province) {
+  const wantedCity = typeof city === "string" ? city.trim().toLowerCase() : "";
+  const wantedProvince =
+    typeof province === "string" ? province.trim().toUpperCase() : "";
+  if (!wantedCity || !wantedProvince) {
+    return null;
   }
-  return value
-    .replace(/[\u0000-\u001f\u007f]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, maxLength);
+  for (const [id, [name, prov]] of Object.entries(LOCATIONS)) {
+    if (name.toLowerCase() === wantedCity && prov.toUpperCase() === wantedProvince) {
+      return id;
+    }
+  }
+  return null;
+}
+
+function resolveLocation(cityId) {
+  if (typeof cityId !== "string") {
+    return null;
+  }
+  const id = cityId.trim();
+  if (!/^[a-z0-9-]{1,64}$/.test(id)) {
+    return null;
+  }
+  if (!Object.prototype.hasOwnProperty.call(LOCATIONS, id)) {
+    return null;
+  }
+  const [city, province] = LOCATIONS[id];
+  if (typeof city !== "string" || typeof province !== "string") {
+    return null;
+  }
+  return { city, province: province.toUpperCase() };
 }
 
 function isValidDate(value) {
@@ -498,6 +526,31 @@ function isValidDate(value) {
   }
   const date = new Date(`${value}T00:00:00Z`);
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+// Reminder dates must be real dates between today and roughly 13 months ahead
+// (UTC day granularity). This also rejects extreme years such as 0001 / 9999.
+function isValidReminderDate(value, now = Date.now()) {
+  if (!isValidDate(value)) {
+    return false;
+  }
+  const minDate = new Date(now).toISOString().slice(0, 10);
+  const maxDate = maxReminderDate(now);
+  return value >= minDate && value <= maxDate;
+}
+
+function maxReminderDate(now = Date.now()) {
+  const current = new Date(now);
+  const targetFirst = new Date(
+    Date.UTC(current.getUTCFullYear(), current.getUTCMonth() + 13, 1),
+  );
+  const targetYear = targetFirst.getUTCFullYear();
+  const targetMonth = targetFirst.getUTCMonth();
+  const lastDay = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const day = Math.min(current.getUTCDate(), lastDay);
+  return new Date(Date.UTC(targetYear, targetMonth, day))
+    .toISOString()
+    .slice(0, 10);
 }
 
 function clientIp(request) {
