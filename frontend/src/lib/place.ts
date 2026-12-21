@@ -14,17 +14,30 @@ export type Place = {
 export const shortCityName = (name: string): string =>
   name.replace(/\s*\(.*\)/, "").trim();
 
-const MAX_LABEL_LENGTH = 80;
+const NEUTRAL_LABEL = "your location";
 
-/** Letters, numbers and the punctuation that appears in place names; everything else becomes a space. */
-const UNSAFE_LABEL_CHARS = /[^\p{L}\p{M}\p{N} ,.'()/&\u2013\u2019\u0021-]/gu;
+const MAX_POSTAL_INPUT_LENGTH = 12;
 
-/** Clean a place label taken from the URL: drop control characters, odd symbols and excess length. */
-export const sanitizePlaceLabel = (raw: string): string =>
-  Array.from(raw.replace(UNSAFE_LABEL_CHARS, " ").replace(/\s+/g, " ").trim())
-    .slice(0, MAX_LABEL_LENGTH)
-    .join("")
-    .trim();
+// Same Canadian postal-code letter rules the backend/static search enforces:
+// no D, F, I, O, Q or U; first character cannot be a digit.
+const POSTAL_CODE_PATTERN =
+  /^[ABCEGHJKLMNPRSTVXY][0-9][ABCEGHJKLMNPRSTVWXYZ][0-9][ABCEGHJKLMNPRSTVWXYZ][0-9]$/;
+
+/** Accept a full Canadian postal code (A1A 1A1), ignoring case and spaces; null otherwise. */
+export const sanitizePostalCode = (raw: string | null): string | null => {
+  if (!raw) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_POSTAL_INPUT_LENGTH) {
+    return null;
+  }
+  const compact = trimmed.replace(/\s+/g, "").toUpperCase();
+  if (!POSTAL_CODE_PATTERN.test(compact)) {
+    return null;
+  }
+  return `${compact.slice(0, 3)} ${compact.slice(3)}`;
+};
 
 const coordinateLabel = (lat: number, lon: number): string =>
   `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
@@ -39,6 +52,15 @@ export const placeFromLocation = (location: SearchLocation): Place => ({
   postalCode: location.postal_code,
   dataId: location.data_id ?? null,
 });
+
+/** Keep a validated URL postal code when the nearest dataset entry has none. */
+export const placeWithNearest = (base: Place, nearest: SearchLocation): Place => {
+  const resolved = placeFromLocation(nearest);
+  return {
+    ...resolved,
+    postalCode: base.postalCode ?? resolved.postalCode,
+  };
+};
 
 export const resultsPath = (place: Place): string => {
   const params = new URLSearchParams({
@@ -61,21 +83,27 @@ export const placeFromParams = (params: URLSearchParams): Place | null => {
   const longitude = params.get("longitude");
   const lat = Number(latitude);
   const lon = Number(longitude);
-  if (!latitude || !longitude || Number.isNaN(lat) || Number.isNaN(lon)) {
+  if (
+    !latitude ||
+    !longitude ||
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lon) ||
+    lat < -90 ||
+    lat > 90 ||
+    lon < -180 ||
+    lon > 180
+  ) {
     return null;
   }
   const rawDataId = params.get("data_id");
   const dataId = rawDataId && /^[a-z0-9-]{1,64}$/.test(rawDataId) ? rawDataId : null;
   return {
-    // With a data id the label comes from locations.json; never render URL text as the place name.
-    // Links from before the redesign can carry the long postal area name.
-    label: dataId
-      ? coordinateLabel(lat, lon)
-      : sanitizePlaceLabel(shortCityName(params.get("location") ?? "")) ||
-        "your location",
+    // Never render URL text as the place name. A data id is resolved from locations.json;
+    // a link without one resolves to the nearest city in Results, with this neutral fallback.
+    label: dataId ? coordinateLabel(lat, lon) : NEUTRAL_LABEL,
     lat,
     lon,
-    postalCode: params.get("postalCode"),
+    postalCode: sanitizePostalCode(params.get("postalCode")),
     dataId,
   };
 };
