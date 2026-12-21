@@ -37,6 +37,7 @@ If you didn't request this, ignore this email and you won't be subscribed.
 
 TireSwap
 {{SenderInfo}}
+hello@tireswap.app
 Unsubscribe: {{UnsubscribeURL}}
 ```
 
@@ -62,6 +63,7 @@ If you've moved, search your new city on TireSwap to update your reminder.
 
 TireSwap
 {{SenderInfo}}
+hello@tireswap.app
 You're receiving this because you asked for TireSwap reminders.
 Unsubscribe: {{UnsubscribeURL}}
 ```
@@ -88,6 +90,7 @@ If you've moved, search your new city on TireSwap to update your reminder.
 
 TireSwap
 {{SenderInfo}}
+hello@tireswap.app
 You're receiving this because you asked for TireSwap reminders.
 Unsubscribe: {{UnsubscribeURL}}
 ```
