@@ -1,5 +1,7 @@
+use std::num::NonZeroUsize;
+
 use crate::db::Database;
-use kiddo::{KdTree, SquaredEuclidean};
+use kiddo::{ImmutableKdTree, SquaredEuclidean};
 use rusqlite::Result;
 
 const EARTH_RADIUS_KM: f64 = 6371.0;
@@ -24,7 +26,7 @@ pub struct StationWithDistance {
 /// NearestStationFinder uses a k-d tree to efficiently find the closest weather station
 /// to a given latitude and longitude using haversine distance.
 pub struct NearestStationFinder {
-    kdtree: KdTree<f64, 2>,
+    kdtree: ImmutableKdTree<f64, 2>,
     stations: Vec<(i64, String, f64, f64, Option<String>, Option<String>)>, // (id, name, lon, lat, dly_first_date, dly_last_date)
 }
 
@@ -38,11 +40,11 @@ impl NearestStationFinder {
     /// * `Result<Self>` - A new NearestStationFinder instance or error
     pub fn new(db: &Database) -> Result<Self> {
         let stations = db.get_all_stations()?;
-        let mut kdtree = KdTree::new();
 
-        let mut station_vec = Vec::new();
+        let mut station_vec = Vec::with_capacity(stations.len());
+        let mut points = Vec::with_capacity(stations.len());
 
-        for (idx, station) in stations.iter().enumerate() {
+        for station in stations.iter() {
             // Store station data
             station_vec.push((
                 station.id,
@@ -55,9 +57,12 @@ impl NearestStationFinder {
 
             // Insert into k-d tree using [longitude, latitude] as coordinates
             // We use raw coordinates here; haversine will be calculated during search
-            // kiddo uses the index as the item value
-            kdtree.add(&[station.lon_x, station.lat_y], idx as u64);
+            points.push([station.lon_x, station.lat_y]);
         }
+
+        // kiddo assigns each point its index in the slice as the item value
+        let kdtree = ImmutableKdTree::new_from_slice(&points)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
 
         Ok(NearestStationFinder {
             kdtree,
@@ -105,7 +110,11 @@ impl NearestStationFinder {
         // Use k-d tree to find nearest neighbors (we'll check more than 1 because
         // Euclidean distance in lat/lon space != haversine distance)
         let k = std::cmp::min(10, self.stations.len());
-        let nearest = self.kdtree.nearest_n::<SquaredEuclidean>(&[lon, lat], k);
+        let nearest = self
+            .kdtree
+            .query(&[lon, lat])
+            .nearest_n::<SquaredEuclidean<f64>>(NonZeroUsize::new(k).expect("k is non-zero"))
+            .execute();
 
         // Calculate actual haversine distances for the candidates
         let mut best: Option<StationWithDistance> = None;
@@ -145,7 +154,7 @@ impl NearestStationFinder {
     /// # Returns
     /// * `Vec<StationWithDistance>` - Vector of k nearest stations sorted by distance
     pub fn find_k_nearest(&self, lat: f64, lon: f64, k: usize) -> Vec<StationWithDistance> {
-        if self.stations.is_empty() {
+        if self.stations.is_empty() || k == 0 {
             return vec![];
         }
 
@@ -153,7 +162,11 @@ impl NearestStationFinder {
         let candidates = std::cmp::min(k * 3, self.stations.len());
         let nearest = self
             .kdtree
-            .nearest_n::<SquaredEuclidean>(&[lon, lat], candidates);
+            .query(&[lon, lat])
+            .nearest_n::<SquaredEuclidean<f64>>(
+                NonZeroUsize::new(candidates).expect("candidates is non-zero"),
+            )
+            .execute();
 
         // Calculate haversine distances for all candidates
         let mut stations_with_dist: Vec<StationWithDistance> = nearest
