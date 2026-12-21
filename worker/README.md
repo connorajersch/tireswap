@@ -23,6 +23,11 @@ Cloudflare Worker that accepts email reminder signups from `tireswap.app` and cr
    npx wrangler secret put TURNSTILE_SECRET_KEY
    ```
 
+   The Worker verifies that the `hostname` returned by Turnstile matches the widget's
+   allowed domains. It defaults to `tireswap.app` and `www.tireswap.app`; override the
+   comma-separated allowlist with `TURNSTILE_HOSTNAMES` when the widget covers other
+   hostnames (for example `localhost` in local development).
+
    Set the public site key for the frontend build as `VITE_TURNSTILE_SITE_KEY`. The
    frontend renders the Turnstile widget only when this value is present.
 

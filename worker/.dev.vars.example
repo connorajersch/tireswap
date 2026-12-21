@@ -1,5 +1,7 @@
 # Local development values for wrangler dev. Copy to .dev.vars (gitignored).
 # Turnstile test keys always pass verification (https://developers.cloudflare.com/turnstile/troubleshooting/testing/).
 ALLOWED_ORIGINS = "https://tireswap.app,https://www.tireswap.app,http://localhost:5173,http://localhost:4173"
+# Turnstile returns the hostname the token was minted on; localhost must be allowed explicitly for local dev.
+TURNSTILE_HOSTNAMES = "localhost"
 TURNSTILE_SECRET_KEY = "1x0000000000000000000000000000000AA"
 EMAILOCTOPUS_API_KEY = "replace-me"

@@ -52,13 +52,18 @@ const makeRequest = (
   return new Request("https://api.tireswap.app/subscribe", init);
 };
 
-const mockFetch = (emailOctopusResponses = [], { turnstileSuccess = true } = {}) => {
+const mockFetch = (
+  emailOctopusResponses = [],
+  { turnstileSuccess = true, turnstileHostname = "tireswap.app" } = {},
+) => {
   const calls = [];
   const fn = async (url, init = {}) => {
     const href = String(url);
     calls.push({ url: href, init });
     if (href === TURNSTILE_URL) {
-      return new Response(JSON.stringify({ success: turnstileSuccess }), {
+      const payload = { success: turnstileSuccess };
+      if (turnstileHostname !== null) payload.hostname = turnstileHostname;
+      return new Response(JSON.stringify(payload), {
         status: 200,
         headers: { "content-type": "application/json" },
       });
@@ -177,6 +182,58 @@ test("rejects a Turnstile verification failure", async () => {
   assert.equal((await response.json()).error, "turnstile_failed");
   assert.equal(fetchImpl.turnstileCalls().length, 1);
   assert.equal(fetchImpl.emailOctopusCalls().length, 0);
+});
+
+test("accepts a Turnstile verification for an allowed hostname", async () => {
+  for (const hostname of ["tireswap.app", "www.tireswap.app", "TIRESWAP.APP"]) {
+    const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }], {
+      turnstileHostname: hostname,
+    });
+    const response = await handleRequest(makeRequest(), env, fetchImpl);
+
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).state, "confirmation_sent");
+    assert.equal(fetchImpl.turnstileCalls().length, 1);
+    assert.equal(fetchImpl.emailOctopusCalls().length, 1);
+  }
+});
+
+test("rejects a successful Turnstile verification with a foreign hostname", async () => {
+  for (const hostname of ["evil.example", "tireswap.app.evil.example", ""]) {
+    const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }], {
+      turnstileHostname: hostname,
+    });
+    const response = await handleRequest(makeRequest(), env, fetchImpl);
+
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error, "turnstile_failed");
+    assert.equal(fetchImpl.turnstileCalls().length, 1);
+    assert.equal(fetchImpl.emailOctopusCalls().length, 0);
+  }
+});
+
+test("rejects a Turnstile response with no hostname field", async () => {
+  const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }], {
+    turnstileHostname: null,
+  });
+  const response = await handleRequest(makeRequest(), env, fetchImpl);
+
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error, "turnstile_failed");
+  assert.equal(fetchImpl.emailOctopusCalls().length, 0);
+});
+
+test("honors the TURNSTILE_HOSTNAMES override", async () => {
+  const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }], {
+    turnstileHostname: "localhost",
+  });
+  const response = await handleRequest(makeRequest(), {
+    ...env,
+    TURNSTILE_HOSTNAMES: "localhost",
+  }, fetchImpl);
+
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).state, "confirmation_sent");
 });
 
 test("rejects a missing Turnstile token before verification", async () => {
@@ -343,13 +400,16 @@ test("rejects localhost origins by default", async () => {
 });
 
 test("allows localhost origins only when explicitly configured for local dev", async () => {
-  const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }]);
+  const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }], {
+    turnstileHostname: "localhost",
+  });
   const response = await handleRequest(
     makeRequest(validBody, { origin: "http://localhost:5173" }),
     {
       ...env,
       ALLOWED_ORIGINS:
         "https://tireswap.app,https://www.tireswap.app,http://localhost:5173,http://localhost:4173",
+      TURNSTILE_HOSTNAMES: "localhost",
     },
     fetchImpl,
   );
