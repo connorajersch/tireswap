@@ -254,6 +254,9 @@ const ExplorePanel = ({ open }: { open: boolean }) => {
           </p>
           <p className="hint">Paler tiles swap sooner.</p>
         </div>
+        <Link className="explore-privacy" to="/privacy">
+          Privacy
+        </Link>
       </div>
 
       <div className="explore-map">

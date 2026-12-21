@@ -173,6 +173,14 @@ button:disabled {
   color: #ffffff;
 }
 
+.page-privacy .app-header {
+  color: #ffffff;
+}
+
+.page-privacy .app-nav a.is-current {
+  border-bottom-color: var(--yellow);
+}
+
 .brand {
   padding: 10px 0;
   font-size: 24px;
@@ -809,6 +817,87 @@ button:disabled {
   color: var(--muted-on-ink);
 }
 
+/* --- Site footer and privacy policy ------------------------------------------- */
+
+.app-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 24px;
+  padding: 16px var(--gutter) 24px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--muted-on-ink);
+}
+
+.app-footer a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.app-footer a:hover {
+  color: #ffffff;
+}
+
+.privacy {
+  position: relative;
+  z-index: 2;
+  padding: 112px clamp(20px, 6vw, 80px) 48px;
+  background: var(--ink);
+  color: #ffffff;
+}
+
+.privacy-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 30px;
+  max-width: 760px;
+  margin: 0 auto;
+}
+
+.privacy h1 {
+  font-size: clamp(42px, 7vw, 84px);
+  line-height: 0.98;
+  letter-spacing: -0.035em;
+}
+
+.privacy h2 {
+  margin-bottom: 10px;
+  font-size: clamp(20px, 2vw, 26px);
+}
+
+.privacy p,
+.privacy li {
+  font-size: clamp(16px, 1.4vw, 18px);
+  line-height: 1.6;
+  color: #e9edf2;
+}
+
+.privacy p + p {
+  margin-top: 14px;
+}
+
+.privacy ul {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-left: 1.2em;
+  list-style: disc;
+}
+
+.privacy a {
+  color: var(--yellow);
+  text-underline-offset: 3px;
+}
+
+.privacy .privacy-updated {
+  color: var(--muted-on-ink);
+  font-size: 14px;
+}
+
 /* --- Explore Canada ------------------------------------------------------------ */
 
 .explore {
@@ -941,6 +1030,18 @@ button:disabled {
 
 .legend .hint {
   color: var(--muted-on-ink);
+}
+
+.explore-privacy {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  min-height: 44px;
+  color: var(--muted-on-ink);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .ramp {
@@ -1141,6 +1242,10 @@ button:disabled {
   .landing,
   .swap {
     padding-top: 134px;
+  }
+
+  .privacy {
+    padding-top: 160px;
   }
 
   .date-cards {

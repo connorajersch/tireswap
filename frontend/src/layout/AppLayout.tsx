@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { dataMode } from "../api/client";
+import AppFooter from "../components/AppFooter";
 import ExplorePanel from "../components/ExplorePanel";
 import SearchBox from "../components/SearchBox";
 import SoundButton from "../components/SoundButton";
@@ -60,6 +61,7 @@ const AppLayout = () => {
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const page = pageFor(pathname);
+  const privacy = pathname === "/privacy";
   const [wheel] = useState(() => new WheelEngine());
   const [place, setPlace] = useState<Place | null>(null);
   const shell = useMemo(() => ({ wheel, place, setPlace }), [wheel, place]);
@@ -75,7 +77,7 @@ const AppLayout = () => {
 
   return (
     <ShellContext.Provider value={shell}>
-      <div className={`app page-${page}`}>
+      <div className={`app page-${page}${privacy ? " page-privacy" : ""}`}>
         <div className="stage">
           <WheelCanvas wheel={wheel} />
           <DaySlider wheel={wheel} />
@@ -93,7 +95,7 @@ const AppLayout = () => {
           <nav className="app-nav">
             <NavLink
               to={place ? resultsPath(place) : "/"}
-              className={page === "explore" ? "" : "is-current"}
+              className={page === "explore" || privacy ? "" : "is-current"}
               end
             >
               My swap
@@ -127,6 +129,7 @@ const AppLayout = () => {
           {exploreEnabled && <ExplorePanel open={page === "explore"} />}
           <Outlet />
         </main>
+        <AppFooter />
       </div>
     </ShellContext.Provider>
   );

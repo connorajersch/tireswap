@@ -1,14 +1,24 @@
 import { type SwapEvent, downloadIcs, googleCalendarUrl } from "../lib/calendar";
 import { type Season, daysUntil, formatDay, nextDate } from "../lib/dates";
+import { trackEvent } from "../lib/analytics";
 
 type RemindersProps = {
   season: Season;
   city: string;
+  cityId: string;
+  province: string;
   today: number;
   onClose: () => void;
 };
 
-const Reminders = ({ season, city, today, onClose }: RemindersProps) => {
+const Reminders = ({
+  season,
+  city,
+  cityId,
+  province,
+  today,
+  onClose,
+}: RemindersProps) => {
   const now = new Date();
   const events: SwapEvent[] = [
     { tires: "summer" as const, day: season.summer },
@@ -37,6 +47,13 @@ const Reminders = ({ season, city, today, onClose }: RemindersProps) => {
               href={googleCalendarUrl(event, city, now)}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={() =>
+                trackEvent("calendar_export", {
+                  city_id: cityId,
+                  province,
+                  method: "google",
+                })
+              }
             >
               Google Calendar
             </a>
@@ -46,7 +63,14 @@ const Reminders = ({ season, city, today, onClose }: RemindersProps) => {
       <button
         type="button"
         className="download"
-        onClick={() => downloadIcs(events, city, now)}
+        onClick={() => {
+          trackEvent("calendar_export", {
+            city_id: cityId,
+            province,
+            method: "ics",
+          });
+          downloadIcs(events, city, now);
+        }}
       >
         Download both (.ics)
       </button>

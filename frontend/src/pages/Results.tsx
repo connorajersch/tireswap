@@ -4,6 +4,7 @@ import { type OptimalDatesResponse, getOptimalDates } from "../api/client";
 import { errorMessage } from "../api/errors";
 import Reminders from "../components/Reminders";
 import WhyTheseDates from "../components/WhyTheseDates";
+import { trackEvent } from "../lib/analytics";
 import {
   type Season,
   dayOffset,
@@ -34,6 +35,11 @@ const plural = (count: number, noun: string): string =>
 
 const inDays = (days: number): string =>
   days === 0 ? "today" : days === 1 ? "tomorrow" : `in ${days} days`;
+
+const cityEventProps = (place: Place) => ({
+  city_id: place.dataId ?? "unknown",
+  province: provinceOf(place) ?? "unknown",
+});
 
 const oddYearsOf = (data: OptimalDatesResponse): OddYear[] =>
   data.quality.outliers.flatMap((outlier) => {
@@ -155,6 +161,7 @@ const Results = () => {
   const [attempt, setAttempt] = useState(0);
   const [reminding, setReminding] = useState(false);
   const whyRef = useRef<HTMLElement>(null);
+  const trackedLoad = useRef<string | null>(null);
 
   useEffect(() => {
     if (!place) {
@@ -169,6 +176,14 @@ const Results = () => {
       (data) => {
         if (!cancelled) {
           setLoad({ status: "ready", data });
+          const key = `${place.dataId ?? place.label}:${attempt}`;
+          if (trackedLoad.current !== key) {
+            trackedLoad.current = key;
+            trackEvent("results_view", {
+              ...cityEventProps(place),
+              kind: place.postalCode ? "postal" : "city",
+            });
+          }
         }
       },
       (error: unknown) => {
@@ -246,6 +261,8 @@ const Results = () => {
           <Reminders
             season={season}
             city={cityOf(place)}
+            cityId={place.dataId ?? "unknown"}
+            province={provinceOf(place) ?? "unknown"}
             today={wheel.today}
             onClose={() => setReminding(false)}
           />
@@ -268,7 +285,12 @@ const Results = () => {
             <button
               type="button"
               aria-expanded={reminding}
-              onClick={() => setReminding(!reminding)}
+              onClick={() => {
+                if (!reminding) {
+                  trackEvent("reminder_open", cityEventProps(place));
+                }
+                setReminding(!reminding);
+              }}
             >
               Remind me
             </button>
@@ -278,6 +300,7 @@ const Results = () => {
               type="button"
               onClick={() => {
                 setReminding(false);
+                trackEvent("why_dates_open", cityEventProps(place));
                 whyRef.current?.scrollIntoView({
                   behavior: wheel.reducedMotion ? "auto" : "smooth",
                 });
