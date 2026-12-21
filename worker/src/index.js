@@ -1,18 +1,20 @@
 const DEFAULT_ALLOWED_ORIGINS = [
   "https://tireswap.app",
   "https://www.tireswap.app",
-  "http://localhost:5173",
-  "http://localhost:4173",
 ];
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SOURCES = new Set(["results", "home", "explore"]);
 const MAX_BODY_BYTES = 4096;
-const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
-const RATE_LIMIT_MAX = 20;
+const RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const RATE_LIMIT_MAX = 10;
+const RATE_LIMIT_MAX_BUCKETS = 5000;
+const TURNSTILE_VERIFY_URL =
+  "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
 const rateBuckets = new Map();
+const blockedUntil = new Map();
 let cachedList = null;
 
 export default {
@@ -46,6 +48,11 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
 
   if (!originAllowed) {
     return json({ error: "forbidden_origin" }, 403, {});
+  }
+
+  const declaredLength = parseContentLength(request.headers.get("Content-Length"));
+  if (declaredLength !== null && declaredLength > MAX_BODY_BYTES) {
+    return json({ error: "request_too_large" }, 413, cors);
   }
 
   const bodyText = await request.text();
@@ -97,13 +104,36 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
     return json({ error: "consent_required" }, 400, cors);
   }
 
-  if (env.DISABLE_RATE_LIMIT !== "true" && rateLimited(clientIp(request))) {
-    return json({ error: "rate_limited" }, 429, cors, { "Retry-After": "600" });
+  if (env.DISABLE_RATE_LIMIT !== "true") {
+    if (await rateLimited(request, env)) {
+      return json({ error: "rate_limited" }, 429, { ...cors, "Retry-After": "60" });
+    }
+  }
+
+  const turnstileToken =
+    typeof input.turnstileToken === "string" ? input.turnstileToken.trim() : "";
+  if (!turnstileToken) {
+    return json({ error: "turnstile_failed" }, 400, cors);
+  }
+
+  if (!env.TURNSTILE_SECRET_KEY) {
+    console.error("turnstile_config_missing");
+    return json({ error: "not_configured" }, 500, cors);
   }
 
   if (!env.EMAILOCTOPUS_API_KEY) {
     console.error("emailoctopus_config_missing");
     return json({ error: "not_configured" }, 500, cors);
+  }
+
+  const verified = await verifyTurnstile({
+    env,
+    fetchImpl,
+    token: turnstileToken,
+    ip: clientIp(request),
+  });
+  if (!verified) {
+    return json({ error: "turnstile_failed" }, 400, cors);
   }
 
   try {
@@ -170,53 +200,40 @@ async function subscribeWithEmailOctopus({
     }),
   });
 
-  if (createRes.ok) {
+  // A 409 means the contact already exists. Never mutate an existing contact
+  // from the public form and return the same response as a fresh signup so the
+  // endpoint cannot be used to probe list membership or overwrite reminders.
+  if (createRes.ok || createRes.status === 409) {
     return "confirmation_sent";
   }
 
-  if (createRes.status !== 409) {
-    throw new Error(`create_${createRes.status}${await safeErrorDetail(createRes)}`);
-  }
+  throw new Error(`create_${createRes.status}${await safeErrorDetail(createRes)}`);
+}
 
-  const updateFields = {
-    ...baseFields,
-    SpringDate: springDate,
-    FallDate: fallDate,
-  };
-  const updateRes = await fetchImpl(`${base}/lists/${listId}/contacts`, {
-    method: "PUT",
-    headers,
-    body: JSON.stringify({ email_address: email, fields: updateFields }),
-  });
+async function verifyTurnstile({ env, fetchImpl, token, ip }) {
+  const form = new URLSearchParams();
+  form.set("secret", env.TURNSTILE_SECRET_KEY);
+  form.set("response", token);
+  if (ip && ip !== "unknown") form.set("remoteip", ip);
 
-  if (!updateRes.ok) {
-    throw new Error(`update_${updateRes.status}${await safeErrorDetail(updateRes)}`);
-  }
-
-  const updated = await updateRes.json().catch(() => null);
-  const status = updated && typeof updated === "object" ? updated.status : null;
-
-  if (status === "unsubscribed") {
-    const reviveRes = await fetchImpl(`${base}/lists/${listId}/contacts`, {
-      method: "PUT",
-      headers,
-      body: JSON.stringify({
-        email_address: email,
-        fields: updateFields,
-        status: "pending",
-      }),
+  try {
+    const response = await fetchImpl(TURNSTILE_VERIFY_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
     });
-    if (!reviveRes.ok) {
-      throw new Error(`revive_${reviveRes.status}${await safeErrorDetail(reviveRes)}`);
+    if (!response.ok) {
+      return false;
     }
-    return "confirmation_sent";
+    const data = await response.json().catch(() => null);
+    return Boolean(data && data.success === true);
+  } catch (error) {
+    console.error(
+      "turnstile_verify_failed",
+      error instanceof Error ? error.message : "unknown",
+    );
+    return false;
   }
-
-  if (status === "subscribed") {
-    return "updated";
-  }
-
-  return "pending";
 }
 
 async function resolveListId(env, fetchImpl, base, headers) {
@@ -255,6 +272,18 @@ function parseOrigins(value) {
     .split(",")
     .map((origin) => origin.trim())
     .filter(Boolean);
+}
+
+function parseContentLength(value) {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return null;
+  }
+  const length = Number(trimmed);
+  return Number.isSafeInteger(length) ? length : null;
 }
 
 function corsHeaders(origin) {
@@ -309,17 +338,66 @@ function clientIp(request) {
   return request.headers.get("CF-Connecting-IP") || "unknown";
 }
 
-function rateLimited(ip, now = Date.now()) {
-  if (rateBuckets.size > 5000) {
-    rateBuckets.clear();
+async function rateLimited(request, env) {
+  const ip = clientIp(request);
+  const limiter = env.RATE_LIMITER;
+  if (limiter && typeof limiter.limit === "function") {
+    try {
+      const result = await limiter.limit({ key: ip });
+      return !(result && result.success === true);
+    } catch (error) {
+      console.error(
+        "rate_limit_binding_failed",
+        error instanceof Error ? error.message : "unknown",
+      );
+    }
   }
-  const bucket = rateBuckets.get(ip);
+  return memoryRateLimited(ip);
+}
+
+// Bounded in-memory fallback for local development and for the case where the
+// Workers rate limiting binding is unavailable. Blocked addresses are tracked
+// separately so unrelated traffic cannot evict an active block.
+export function memoryRateLimited(ip, now = Date.now()) {
+  const blocked = blockedUntil.get(ip);
+  if (blocked !== undefined) {
+    if (now < blocked) {
+      return true;
+    }
+    blockedUntil.delete(ip);
+  }
+
+  let bucket = rateBuckets.get(ip);
   if (!bucket || now - bucket.start >= RATE_LIMIT_WINDOW_MS) {
-    rateBuckets.set(ip, { start: now, count: 1 });
-    return false;
+    if (rateBuckets.size >= RATE_LIMIT_MAX_BUCKETS) {
+      for (const [key, value] of rateBuckets) {
+        if (now - value.start >= RATE_LIMIT_WINDOW_MS) {
+          rateBuckets.delete(key);
+        }
+      }
+      while (rateBuckets.size >= RATE_LIMIT_MAX_BUCKETS) {
+        const oldest = rateBuckets.keys().next().value;
+        if (oldest === undefined) break;
+        rateBuckets.delete(oldest);
+      }
+    }
+    bucket = { start: now, count: 0 };
+    rateBuckets.set(ip, bucket);
   }
+
   bucket.count += 1;
-  return bucket.count > RATE_LIMIT_MAX;
+  if (bucket.count > RATE_LIMIT_MAX) {
+    if (blockedUntil.size >= RATE_LIMIT_MAX_BUCKETS) {
+      for (const [key, until] of blockedUntil) {
+        if (now >= until) {
+          blockedUntil.delete(key);
+        }
+      }
+    }
+    blockedUntil.set(ip, bucket.start + RATE_LIMIT_WINDOW_MS);
+    return true;
+  }
+  return false;
 }
 
 async function safeErrorDetail(response) {
