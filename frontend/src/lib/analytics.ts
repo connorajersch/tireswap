@@ -4,7 +4,9 @@ export type AnalyticsEventName =
   | "results_view"
   | "reminder_open"
   | "calendar_export"
-  | "why_dates_open";
+  | "why_dates_open"
+  | "email_reminder_open"
+  | "email_reminder_submit";
 
 type AnalyticsPayload = Record<string, Primitive>;
 

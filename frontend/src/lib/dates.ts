@@ -81,6 +81,14 @@ export const nextDate = (day: number, now: Date): Date => {
   return new Date(year, month, date);
 };
 
+/** The next occurrence of a swap day as a local YYYY-MM-DD date. */
+export const isoDate = (day: number, now: Date): string => {
+  const date = nextDate(day, now);
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const dayOfMonth = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${dayOfMonth}`;
+};
+
 /** True from the spring swap up to, but not including, the fall swap. */
 export const isSummer = (day: number, season: Season): boolean =>
   day >= season.summer && day < season.winter;

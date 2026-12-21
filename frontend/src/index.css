@@ -554,8 +554,11 @@ button:disabled {
   z-index: 5;
   inset: auto 0 102px;
   width: min(540px, calc(100% - 32px));
+  max-height: calc(100% - 210px);
   margin-inline: auto;
   padding: 22px 24px 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: #ffffff;
   text-align: left;
   pointer-events: auto;
@@ -628,6 +631,176 @@ button:disabled {
   margin-top: 10px;
   font-size: 14px;
   font-weight: 500;
+}
+
+.reminder-tabs {
+  display: inline-flex;
+  margin: 14px 0 18px;
+  border: 3px solid var(--ink);
+}
+
+.reminder-tabs button {
+  min-height: 40px;
+  padding: 0 16px;
+  background: #ffffff;
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.reminder-tabs button[aria-selected="true"] {
+  background: var(--ink);
+  color: #ffffff;
+}
+
+.email-reminders {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.email-reminders .email-intro {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.email-reminders form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.email-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.email-field input {
+  height: 50px;
+  padding: 0 14px;
+  border: 3px solid var(--ink);
+  border-radius: 0;
+  background: #ffffff;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.email-seasons {
+  margin: 0;
+  padding: 12px 14px 14px;
+  border: 2px solid var(--ink);
+}
+
+.email-seasons legend {
+  padding: 0 6px;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.email-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 4px 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.email-check input {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  accent-color: var(--ink);
+}
+
+.email-check a {
+  text-underline-offset: 3px;
+}
+
+.email-consent {
+  padding-top: 2px;
+}
+
+.email-news {
+  padding-top: 0;
+}
+
+.email-honeypot {
+  position: absolute;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+.email-error {
+  margin: 0;
+  padding: 10px 12px;
+  background: #ffe5e5;
+  color: #8a1c1c;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.email-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: #4d5259;
+}
+
+.email-submit {
+  width: 100%;
+  min-height: 50px;
+  padding: 0 16px;
+  background: var(--yellow);
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 900;
+}
+
+.email-submit:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.email-result {
+  padding: 14px 16px;
+  border: 3px solid var(--ink);
+}
+
+.email-result strong {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 18px;
+}
+
+.email-result p {
+  margin: 0;
+  font-size: 15px;
+}
+
+.email-result-sent,
+.email-result-pending,
+.email-result-updated {
+  background: #e7f6e8;
+}
+
+.email-again {
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 0;
+  background: none;
+  font-size: 15px;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 4px;
 }
 
 /* --- Why these dates ------------------------------------------------------------ */
