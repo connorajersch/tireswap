@@ -1,11 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { handleRequest } from "../src/index.js";
+import { readFile } from "node:fs/promises";
+import { handleRequest, memoryRateLimited } from "../src/index.js";
+
+const TURNSTILE_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
 const env = {
   EMAILOCTOPUS_API_KEY: "test-key",
   EMAILOCTOPUS_LIST_ID: "list-1",
   ALLOWED_ORIGINS: "https://tireswap.app",
+  TURNSTILE_SECRET_KEY: "turnstile-secret",
   DISABLE_RATE_LIMIT: "true",
 };
 
@@ -19,43 +23,84 @@ const validBody = {
   newsOffers: false,
   source: "results",
   website: "",
+  turnstileToken: "turnstile-token",
 };
 
-const makeRequest = (body = validBody, { method = "POST", origin = "https://tireswap.app" } = {}) =>
-  new Request("https://api.tireswap.app/subscribe", {
-    method,
-    headers: {
-      Origin: origin,
-      "Content-Type": "application/json",
-    },
-    body: method === "GET" ? undefined : JSON.stringify(body),
-  });
+const makeRequest = (
+  body = validBody,
+  {
+    method = "POST",
+    origin = "https://tireswap.app",
+    headers = {},
+    rawBody,
+    duplex,
+  } = {},
+) => {
+  const requestHeaders = {
+    Origin: origin,
+    "Content-Type": "application/json",
+    ...headers,
+  };
+  if (origin === "") {
+    delete requestHeaders.Origin;
+  }
+  const init = { method, headers: requestHeaders };
+  if (method !== "GET") {
+    init.body = rawBody !== undefined ? rawBody : JSON.stringify(body);
+    if (duplex) init.duplex = duplex;
+  }
+  return new Request("https://api.tireswap.app/subscribe", init);
+};
 
-const mockFetch = (responses) => {
+const mockFetch = (emailOctopusResponses = [], { turnstileSuccess = true } = {}) => {
   const calls = [];
-  const fn = async (url, init) => {
-    calls.push({ url: String(url), init });
-    const next = responses.shift() ?? { status: 500, body: {} };
-    return new Response(JSON.stringify(next.body), {
+  const fn = async (url, init = {}) => {
+    const href = String(url);
+    calls.push({ url: href, init });
+    if (href === TURNSTILE_URL) {
+      return new Response(JSON.stringify({ success: turnstileSuccess }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    const next = emailOctopusResponses.shift() ?? { status: 500, body: {} };
+    return new Response(JSON.stringify(next.body ?? {}), {
       status: next.status,
       headers: { "content-type": "application/json" },
     });
   };
   fn.calls = calls;
+  fn.turnstileCalls = () => calls.filter((call) => call.url === TURNSTILE_URL);
+  fn.emailOctopusCalls = () =>
+    calls.filter((call) => call.url.startsWith("https://api.emailoctopus.com"));
   return fn;
 };
 
 test("creates a pending contact and asks for confirmation", async () => {
   const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }]);
-  const response = await handleRequest(makeRequest(), env, fetchImpl);
+  const response = await handleRequest(
+    makeRequest(validBody, { headers: { "CF-Connecting-IP": "203.0.113.10" } }),
+    env,
+    fetchImpl,
+  );
   const body = await response.json();
 
   assert.equal(response.status, 200);
+  assert.equal(body.ok, true);
   assert.equal(body.state, "confirmation_sent");
   assert.equal(response.headers.get("Access-Control-Allow-Origin"), "https://tireswap.app");
-  assert.equal(fetchImpl.calls.length, 1);
 
-  const call = fetchImpl.calls[0];
+  const turnstileCalls = fetchImpl.turnstileCalls();
+  assert.equal(turnstileCalls.length, 1);
+  assert.equal(turnstileCalls[0].init.method, "POST");
+  const verified = new URLSearchParams(turnstileCalls[0].init.body);
+  assert.equal(verified.get("secret"), "turnstile-secret");
+  assert.equal(verified.get("response"), "turnstile-token");
+  assert.equal(verified.get("remoteip"), "203.0.113.10");
+
+  const octopusCalls = fetchImpl.emailOctopusCalls();
+  assert.equal(octopusCalls.length, 1);
+  const call = octopusCalls[0];
   assert.equal(call.url, "https://api.emailoctopus.com/lists/list-1/contacts");
   assert.equal(call.init.method, "POST");
   const sent = JSON.parse(call.init.body);
@@ -71,42 +116,171 @@ test("creates a pending contact and asks for confirmation", async () => {
   });
 });
 
-test("updates an existing subscribed contact without changing status", async () => {
-  const fetchImpl = mockFetch([
-    { status: 409, body: {} },
-    { status: 200, body: { status: "subscribed" } },
-  ]);
-  const response = await handleRequest(
-    makeRequest({ ...validBody, fallDate: null }),
-    env,
-    fetchImpl,
-  );
-  const body = await response.json();
+test("returns the same confirmation_sent response when the contact already exists", async () => {
+  const freshFetch = mockFetch([{ status: 201, body: { status: "pending" } }]);
+  const freshResponse = await handleRequest(makeRequest(), env, freshFetch);
+  const freshBody = await freshResponse.json();
 
-  assert.equal(response.status, 200);
-  assert.equal(body.state, "updated");
-  assert.equal(fetchImpl.calls.length, 2);
-  assert.equal(fetchImpl.calls[1].init.method, "PUT");
-  const sent = JSON.parse(fetchImpl.calls[1].init.body);
-  assert.equal(sent.status, undefined);
-  assert.equal(sent.fields.SpringDate, "2027-04-25");
-  assert.equal(sent.fields.FallDate, null);
+  const existingFetch = mockFetch([{ status: 409, body: {} }]);
+  const existingResponse = await handleRequest(makeRequest(), env, existingFetch);
+  const existingBody = await existingResponse.json();
+
+  assert.equal(existingResponse.status, freshResponse.status);
+  assert.deepEqual(existingBody, freshBody);
+  assert.equal(existingBody.state, "confirmation_sent");
+  assert.equal(
+    existingResponse.headers.get("Access-Control-Allow-Origin"),
+    freshResponse.headers.get("Access-Control-Allow-Origin"),
+  );
 });
 
-test("re-enters double opt-in for an unsubscribed contact", async () => {
-  const fetchImpl = mockFetch([
-    { status: 409, body: {} },
-    { status: 200, body: { status: "unsubscribed" } },
-    { status: 200, body: { status: "pending" } },
-  ]);
+test("409 path does not issue a PUT or mutate an existing contact", async () => {
+  const fetchImpl = mockFetch([{ status: 409, body: { status: "subscribed" } }]);
+  const response = await handleRequest(makeRequest(), env, fetchImpl);
+
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).state, "confirmation_sent");
+  const octopusCalls = fetchImpl.emailOctopusCalls();
+  assert.equal(octopusCalls.length, 1);
+  assert.equal(octopusCalls[0].init.method, "POST");
+  assert.equal(
+    fetchImpl.calls.some((call) => call.init && call.init.method === "PUT"),
+    false,
+  );
+});
+
+test("does not revive or re-email an unsubscribed contact", async () => {
+  const fetchImpl = mockFetch([{ status: 409, body: { status: "unsubscribed" } }]);
   const response = await handleRequest(makeRequest(), env, fetchImpl);
   const body = await response.json();
 
   assert.equal(response.status, 200);
   assert.equal(body.state, "confirmation_sent");
-  assert.equal(fetchImpl.calls.length, 3);
-  assert.equal(fetchImpl.calls[2].init.method, "PUT");
-  assert.equal(JSON.parse(fetchImpl.calls[2].init.body).status, "pending");
+  const octopusCalls = fetchImpl.emailOctopusCalls();
+  assert.equal(octopusCalls.length, 1);
+  assert.equal(octopusCalls[0].init.method, "POST");
+  const sent = JSON.parse(octopusCalls[0].init.body);
+  assert.equal(sent.status, "pending");
+  assert.equal(
+    fetchImpl.calls.some((call) => call.init && call.init.method === "PUT"),
+    false,
+  );
+});
+
+test("rejects a Turnstile verification failure", async () => {
+  const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }], {
+    turnstileSuccess: false,
+  });
+  const response = await handleRequest(makeRequest(), env, fetchImpl);
+
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error, "turnstile_failed");
+  assert.equal(fetchImpl.turnstileCalls().length, 1);
+  assert.equal(fetchImpl.emailOctopusCalls().length, 0);
+});
+
+test("rejects a missing Turnstile token before verification", async () => {
+  const fetchImpl = mockFetch([]);
+  const response = await handleRequest(
+    makeRequest({ ...validBody, turnstileToken: "" }),
+    env,
+    fetchImpl,
+  );
+
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error, "turnstile_failed");
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test("reports missing Turnstile configuration", async () => {
+  const fetchImpl = mockFetch([]);
+  const response = await handleRequest(
+    makeRequest(),
+    { ...env, TURNSTILE_SECRET_KEY: "" },
+    fetchImpl,
+  );
+
+  assert.equal(response.status, 500);
+  assert.equal((await response.json()).error, "not_configured");
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test("rate limiting uses the shared Workers binding across fresh module instances", async () => {
+  const keys = [];
+  let allowed = false;
+  const limiter = {
+    async limit({ key }) {
+      keys.push(key);
+      return { success: allowed };
+    },
+  };
+  const rateLimitEnv = {
+    ...env,
+    DISABLE_RATE_LIMIT: "",
+    RATE_LIMITER: limiter,
+  };
+  const request = () =>
+    makeRequest(validBody, { headers: { "CF-Connecting-IP": "198.51.100.20" } });
+
+  const firstFetch = mockFetch([]);
+  const first = await handleRequest(request(), rateLimitEnv, firstFetch);
+  assert.equal(first.status, 429);
+  assert.equal(first.headers.get("Retry-After"), "60");
+  assert.equal((await first.json()).error, "rate_limited");
+  assert.equal(firstFetch.calls.length, 0);
+
+  allowed = true;
+  const allowedFetch = mockFetch([{ status: 201, body: { status: "pending" } }]);
+  const second = await handleRequest(request(), rateLimitEnv, allowedFetch);
+  assert.equal(second.status, 200);
+
+  allowed = false;
+  const freshModule = await import("../src/index.js?instance=fresh");
+  const freshFetch = mockFetch([]);
+  const third = await freshModule.handleRequest(request(), rateLimitEnv, freshFetch);
+  assert.equal(third.status, 429);
+  assert.equal(freshFetch.calls.length, 0);
+  assert.deepEqual(keys, ["198.51.100.20", "198.51.100.20", "198.51.100.20"]);
+});
+
+test("in-memory fallback rate limit holds after many other IPs", () => {
+  const now = 1_800_000_000_000;
+  const blockedIp = "198.51.100.99";
+  for (let i = 0; i <= 10; i += 1) {
+    const limited = memoryRateLimited(blockedIp, now);
+    assert.equal(limited, i >= 10);
+  }
+  for (let i = 0; i < 5001; i += 1) {
+    assert.equal(memoryRateLimited(`203.0.113.${i}`, now), false);
+  }
+  assert.equal(memoryRateLimited(blockedIp, now + 1000), true);
+  assert.equal(memoryRateLimited(blockedIp, now + 61_000), false);
+});
+
+test("in-memory fallback rate limit rejects after the limit without the binding", async () => {
+  const rateLimitEnv = { ...env, DISABLE_RATE_LIMIT: "" };
+  const ip = "192.0.2.55";
+  const responses = Array.from({ length: 10 }, () => ({
+    status: 201,
+    body: { status: "pending" },
+  }));
+  for (let i = 0; i < 10; i += 1) {
+    const fetchImpl = mockFetch(responses);
+    const response = await handleRequest(
+      makeRequest(validBody, { headers: { "CF-Connecting-IP": ip } }),
+      rateLimitEnv,
+      fetchImpl,
+    );
+    assert.equal(response.status, 200);
+  }
+  const blockedFetch = mockFetch([]);
+  const blocked = await handleRequest(
+    makeRequest(validBody, { headers: { "CF-Connecting-IP": ip } }),
+    rateLimitEnv,
+    blockedFetch,
+  );
+  assert.equal(blocked.status, 429);
+  assert.equal(blockedFetch.calls.length, 0);
 });
 
 test("rejects an invalid email before calling EmailOctopus", async () => {
@@ -157,6 +331,32 @@ test("rejects a disallowed origin", async () => {
   assert.equal(fetchImpl.calls.length, 0);
 });
 
+test("rejects localhost origins by default", async () => {
+  const fetchImpl = mockFetch([]);
+  const response = await handleRequest(
+    makeRequest(validBody, { origin: "http://localhost:5173" }),
+    { ...env, ALLOWED_ORIGINS: "" },
+    fetchImpl,
+  );
+  assert.equal(response.status, 403);
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test("allows localhost origins only when explicitly configured for local dev", async () => {
+  const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }]);
+  const response = await handleRequest(
+    makeRequest(validBody, { origin: "http://localhost:5173" }),
+    {
+      ...env,
+      ALLOWED_ORIGINS:
+        "https://tireswap.app,https://www.tireswap.app,http://localhost:5173,http://localhost:4173",
+    },
+    fetchImpl,
+  );
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Access-Control-Allow-Origin"), "http://localhost:5173");
+});
+
 test("answers CORS preflight", async () => {
   const response = await handleRequest(
     makeRequest(validBody, { method: "OPTIONS" }),
@@ -178,6 +378,51 @@ test("rejects oversized bodies", async () => {
   assert.equal(fetchImpl.calls.length, 0);
 });
 
+test("rejects an oversized Content-Length before reading the body", async () => {
+  let bodyRead = false;
+  const baseRequest = makeRequest(validBody, {
+    headers: { "Content-Length": "5000" },
+  });
+  const request = new Proxy(baseRequest, {
+    get(target, property, receiver) {
+      if (property === "text") {
+        return async () => {
+          bodyRead = true;
+          return "{}";
+        };
+      }
+      const value = Reflect.get(target, property, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const fetchImpl = mockFetch([]);
+  const response = await handleRequest(request, env, fetchImpl);
+
+  assert.equal(response.status, 413);
+  assert.equal((await response.json()).error, "request_too_large");
+  assert.equal(bodyRead, false);
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test("keeps the post-read size check when Content-Length is missing", async () => {
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("x".repeat(5000)));
+      controller.close();
+    },
+  });
+  const request = makeRequest(validBody, {
+    rawBody: stream,
+    duplex: "half",
+  });
+  assert.equal(request.headers.get("Content-Length"), null);
+  const fetchImpl = mockFetch([]);
+  const response = await handleRequest(request, env, fetchImpl);
+
+  assert.equal(response.status, 413);
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
 test("finds the TireSwap reminders list by name when no list ID is configured", async () => {
   const fetchImpl = mockFetch([
     {
@@ -193,10 +438,11 @@ test("finds the TireSwap reminders list by name when no list ID is configured", 
   );
   assert.equal(response.status, 200);
   assert.equal((await response.json()).state, "confirmation_sent");
-  assert.equal(fetchImpl.calls.length, 2);
-  assert.equal(fetchImpl.calls[0].url, "https://api.emailoctopus.com/lists");
-  assert.equal(fetchImpl.calls[0].init.method, "GET");
-  assert.equal(fetchImpl.calls[1].url, "https://api.emailoctopus.com/lists/auto-list/contacts");
+  const octopusCalls = fetchImpl.emailOctopusCalls();
+  assert.equal(octopusCalls.length, 2);
+  assert.equal(octopusCalls[0].url, "https://api.emailoctopus.com/lists");
+  assert.equal(octopusCalls[0].init.method, "GET");
+  assert.equal(octopusCalls[1].url, "https://api.emailoctopus.com/lists/auto-list/contacts");
 });
 
 test("reports missing configuration", async () => {
@@ -215,4 +461,20 @@ test("health check does not require an origin", async () => {
   );
   assert.equal(response.status, 200);
   assert.equal((await response.json()).ok, true);
+});
+
+test("wrangler config disables workers_dev, removes localhost origins, and binds rate limiting", async () => {
+  const config = await readFile(new URL("../wrangler.toml", import.meta.url), "utf8");
+  assert.match(config, /^workers_dev\s*=\s*false$/m);
+  assert.match(config, /^\[\[ratelimits\]\]$/m);
+  assert.match(config, /^name\s*=\s*"RATE_LIMITER"$/m);
+  assert.doesNotMatch(config, /localhost/);
+  const allowedLine = config
+    .split("\n")
+    .find((line) => line.trim().startsWith("ALLOWED_ORIGINS"));
+  assert.ok(allowedLine);
+  assert.equal(
+    allowedLine.replace(/^.*=\s*"/, "").replace(/"$/, ""),
+    "https://tireswap.app,https://www.tireswap.app",
+  );
 });

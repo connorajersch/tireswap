@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { trackEvent } from "../lib/analytics";
 import { formatDay, isoDate } from "../lib/dates";
 
@@ -12,12 +12,67 @@ type EmailRemindersProps = {
 };
 
 type Result = {
-  kind: "sent" | "updated" | "pending" | "error";
+  kind: "sent" | "error";
   message: string;
 };
 
+type TurnstileRenderOptions = {
+  sitekey: string;
+  callback: (token: string) => void;
+  "expired-callback": () => void;
+  "error-callback": () => void;
+  theme?: "auto" | "light" | "dark";
+};
+
+type TurnstileApi = {
+  render: (container: HTMLElement, options: TurnstileRenderOptions) => string;
+  reset: (widgetId?: string) => void;
+  remove: (widgetId?: string) => void;
+};
+
+declare global {
+  interface Window {
+    turnstile?: TurnstileApi;
+  }
+}
+
 const REMINDERS_ENDPOINT =
   import.meta.env.VITE_REMINDERS_ENDPOINT || "https://api.tireswap.app/subscribe";
+
+const TURNSTILE_SITE_KEY = (
+  import.meta.env as unknown as Record<string, string | undefined>
+).VITE_TURNSTILE_SITE_KEY;
+const TURNSTILE_SCRIPT_URL =
+  "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+
+let turnstileScriptPromise: Promise<TurnstileApi> | null = null;
+
+const loadTurnstile = (): Promise<TurnstileApi> => {
+  if (window.turnstile) {
+    return Promise.resolve(window.turnstile);
+  }
+  if (!turnstileScriptPromise) {
+    turnstileScriptPromise = new Promise<TurnstileApi>((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = TURNSTILE_SCRIPT_URL;
+      script.async = true;
+      script.defer = true;
+      script.onload = () => {
+        if (window.turnstile) {
+          resolve(window.turnstile);
+        } else {
+          reject(new Error("turnstile_unavailable"));
+        }
+      };
+      script.onerror = () => reject(new Error("turnstile_load_failed"));
+      document.head.appendChild(script);
+    }).catch((error) => {
+      turnstileScriptPromise = null;
+      throw error;
+    });
+  }
+  return turnstileScriptPromise;
+};
 
 const EmailReminders = ({
   city,
@@ -33,12 +88,58 @@ const EmailReminders = ({
   const [consent, setConsent] = useState(false);
   const [newsOffers, setNewsOffers] = useState(false);
   const [website, setWebsite] = useState("");
+  const [turnstileToken, setTurnstileToken] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<Result | null>(null);
+  const widgetContainerRef = useRef<HTMLDivElement | null>(null);
+  const widgetIdRef = useRef<string | null>(null);
 
   const springDate = isoDate(springDay, now);
   const fallDate = isoDate(fallDay, now);
   const provinceName = province === "unknown" ? "" : province;
+  const showForm = !(result && result.kind !== "error");
+
+  useEffect(() => {
+    if (!TURNSTILE_SITE_KEY || !showForm) {
+      return;
+    }
+    let cancelled = false;
+    loadTurnstile()
+      .then((turnstile) => {
+        if (cancelled || !widgetContainerRef.current || widgetIdRef.current) {
+          return;
+        }
+        widgetIdRef.current = turnstile.render(widgetContainerRef.current, {
+          sitekey: TURNSTILE_SITE_KEY,
+          callback: (token) => setTurnstileToken(token),
+          "expired-callback": () => setTurnstileToken(""),
+          "error-callback": () => setTurnstileToken(""),
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setResult({
+            kind: "error",
+            message:
+              "We couldn't load the verification check. Please refresh and try again.",
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+      if (widgetIdRef.current && window.turnstile) {
+        window.turnstile.remove(widgetIdRef.current);
+      }
+      widgetIdRef.current = null;
+    };
+  }, [showForm]);
+
+  const resetTurnstile = () => {
+    setTurnstileToken("");
+    if (widgetIdRef.current && window.turnstile) {
+      window.turnstile.reset(widgetIdRef.current);
+    }
+  };
 
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -48,6 +149,10 @@ const EmailReminders = ({
     }
     if (!consent) {
       setResult({ kind: "error", message: "Please confirm you want these emails." });
+      return;
+    }
+    if (TURNSTILE_SITE_KEY && !turnstileToken) {
+      setResult({ kind: "error", message: "Please complete the verification check." });
       return;
     }
 
@@ -67,6 +172,7 @@ const EmailReminders = ({
           newsOffers,
           source: "results",
           website,
+          turnstileToken,
         }),
       });
       const data = (await response.json().catch(() => null)) as {
@@ -82,45 +188,40 @@ const EmailReminders = ({
             kind: "error",
             message: "Too many attempts. Please wait a few minutes and try again.",
           });
+        } else if (data?.error === "turnstile_failed") {
+          setResult({
+            kind: "error",
+            message: "Verification failed. Please complete the check and try again.",
+          });
         } else {
           setResult({
             kind: "error",
             message: "We couldn't send that right now. Please try again.",
           });
         }
+        resetTurnstile();
         return;
       }
 
       const state = data?.state;
-      if (state === "updated") {
-        setResult({
-          kind: "updated",
-          message: "You're already subscribed. We updated your reminder dates.",
-        });
-      } else if (state === "pending") {
-        setResult({
-          kind: "pending",
-          message: "Check your inbox to confirm your reminders.",
-        });
-      } else {
-        setResult({
-          kind: "sent",
-          message: `Check your inbox to confirm. We sent a confirmation link to ${email.trim()}.`,
-        });
-      }
+      setResult({
+        kind: "sent",
+        message: `Check your inbox to confirm. We sent a confirmation link to ${email.trim()}.`,
+      });
 
       trackEvent("email_reminder_submit", {
         city_id: cityId,
         province: provinceName,
         spring,
         fall,
-        state: state ?? "sent",
+        state: state ?? "confirmation_sent",
       });
     } catch {
       setResult({
         kind: "error",
         message: "We couldn't reach the reminder service. Please try again.",
       });
+      resetTurnstile();
     } finally {
       setSubmitting(false);
     }
@@ -130,9 +231,7 @@ const EmailReminders = ({
     return (
       <div className="email-reminders">
         <div className={`email-result email-result-${result.kind}`} role="status">
-          <strong>
-            {result.kind === "updated" ? "Reminders updated" : "One more step"}
-          </strong>
+          <strong>One more step</strong>
           <p>{result.message}</p>
         </div>
         <button
@@ -141,6 +240,7 @@ const EmailReminders = ({
           onClick={() => {
             setResult(null);
             setConsent(false);
+            setTurnstileToken("");
           }}
         >
           Use a different email
@@ -152,8 +252,8 @@ const EmailReminders = ({
   return (
     <div className="email-reminders">
       <p className="email-intro">
-        We&apos;ll send one reminder about two weeks before each swap you choose. Confirm by
-        email first; unsubscribe anytime.
+        We&apos;ll send one reminder about two weeks before each swap you choose. Confirm
+        by email first; unsubscribe anytime.
       </p>
       <form onSubmit={onSubmit}>
         <label className="email-field" htmlFor="reminder-email">
@@ -238,6 +338,10 @@ const EmailReminders = ({
             />
           </label>
         </div>
+
+        {TURNSTILE_SITE_KEY ? (
+          <div className="email-turnstile" ref={widgetContainerRef} />
+        ) : null}
 
         {result?.kind === "error" && (
           <p className="email-error" role="alert">

@@ -27,7 +27,54 @@ export const googleCalendarUrl = (event: SwapEvent, place: string, now: Date): s
   return `https://calendar.google.com/calendar/render?${params.toString()}`;
 };
 
-const escapeText = (text: string): string => text.replace(/([\\;,])/g, "\\$1");
+/** Drop C0 control characters and DEL/C1 controls, leaving printable text only. */
+const stripControlChars = (text: string): string =>
+  Array.from(text)
+    .filter((char) => {
+      const code = char.codePointAt(0) ?? 0;
+      return code >= 0x20 && (code < 0x7f || code > 0x9f);
+    })
+    .join("");
+
+/** RFC 5545 TEXT escaping: backslash, semicolon, comma and line breaks; strip other controls. */
+const escapeText = (text: string): string =>
+  stripControlChars(
+    text
+      .replace(/\\/g, "\\\\")
+      .replace(/;/g, "\\;")
+      .replace(/,/g, "\\,")
+      .replace(/\r\n|\r|\n/g, "\\n"),
+  );
+
+const MAX_LINE_OCTETS = 75;
+const encoder = new TextEncoder();
+
+/** Fold a content line at 75 octets per RFC 5545, never splitting a UTF-8 character. */
+const foldLine = (line: string): string => {
+  if (encoder.encode(line).length <= MAX_LINE_OCTETS) {
+    return line;
+  }
+  const parts: string[] = [];
+  let current = "";
+  let currentBytes = 0;
+  let limit = MAX_LINE_OCTETS;
+  for (const char of line) {
+    const bytes = encoder.encode(char).length;
+    if (currentBytes + bytes > limit) {
+      parts.push(current);
+      current = "";
+      currentBytes = 0;
+      limit = MAX_LINE_OCTETS - 1;
+    }
+    current += char;
+    currentBytes += bytes;
+  }
+  if (current) {
+    parts.push(current);
+  }
+  const [first = "", ...rest] = parts;
+  return [first, ...rest.map((part) => ` ${part}`)].join("\r\n");
+};
 
 /** An .ics file with one all-day event per swap and an alert two weeks ahead. */
 export const buildIcs = (events: SwapEvent[], place: string, now: Date): string => {
@@ -57,7 +104,9 @@ export const buildIcs = (events: SwapEvent[], place: string, now: Date): string 
     ...lines,
     "END:VCALENDAR",
     "",
-  ].join("\r\n");
+  ]
+    .map(foldLine)
+    .join("\r\n");
 };
 
 export const downloadIcs = (events: SwapEvent[], place: string, now: Date): void => {
