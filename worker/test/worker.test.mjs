@@ -15,8 +15,7 @@ const env = {
 
 const validBody = {
   email: "driver@example.com",
-  city: "Toronto",
-  province: "ON",
+  city_id: "c-6167865",
   springDate: "2027-04-25",
   fallDate: "2027-10-29",
   consent: true,
@@ -301,6 +300,153 @@ test("requires at least one reminder date", async () => {
   assert.equal(response.status, 400);
   assert.equal((await response.json()).error, "no_dates");
   assert.equal(fetchImpl.calls.length, 0);
+});
+
+test("rejects arbitrary city text and HTML province when city_id is invalid", async () => {
+  const fetchImpl = mockFetch([]);
+  const response = await handleRequest(
+    makeRequest({
+      ...validBody,
+      city_id: "You won $500, claim at https://evil.example/x",
+      city: "You won $500, claim at https://evil.example/x",
+      province: "<B>FREE</B>",
+    }),
+    env,
+    fetchImpl,
+  );
+
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error, "invalid_city");
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test("requires city_id and ignores legacy city and province text", async () => {
+  const missing = mockFetch([]);
+  const missingResponse = await handleRequest(
+    makeRequest({
+      ...validBody,
+      city_id: undefined,
+      city: "Toronto",
+      province: "ON",
+    }),
+    env,
+    missing,
+  );
+  assert.equal(missingResponse.status, 400);
+  assert.equal((await missingResponse.json()).error, "invalid_city");
+  assert.equal(missing.calls.length, 0);
+
+  const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }]);
+  const response = await handleRequest(
+    makeRequest({
+      ...validBody,
+      city: "You won $500, claim at https://evil.example/x",
+      province: "<B>FREE</B>",
+    }),
+    env,
+    fetchImpl,
+  );
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.state, "confirmation_sent");
+  const octopusCalls = fetchImpl.emailOctopusCalls();
+  assert.equal(octopusCalls.length, 1);
+  const sent = JSON.parse(octopusCalls[0].init.body);
+  assert.equal(sent.fields.City, "Toronto");
+  assert.equal(sent.fields.Province, "ON");
+});
+
+test("accepts any known city_id with the allowlisted City and Province", async () => {
+  const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }]);
+  const response = await handleRequest(
+    makeRequest({ ...validBody, city_id: "c-5882799" }),
+    env,
+    fetchImpl,
+  );
+
+  assert.equal(response.status, 200);
+  const octopusCalls = fetchImpl.emailOctopusCalls();
+  assert.equal(octopusCalls.length, 1);
+  const sent = JSON.parse(octopusCalls[0].init.body);
+  assert.equal(sent.fields.City, "Airdrie");
+  assert.equal(sent.fields.Province, "AB");
+});
+
+test("rejects dates in years 0001 and 9999", async () => {
+  for (const date of ["0001-01-01", "9999-12-31"]) {
+    const fetchImpl = mockFetch([]);
+    const response = await handleRequest(
+      makeRequest({ ...validBody, springDate: date }),
+      env,
+      fetchImpl,
+    );
+    assert.equal(response.status, 400, `expected 400 for ${date}`);
+    assert.equal((await response.json()).error, "invalid_date");
+    assert.equal(fetchImpl.calls.length, 0);
+  }
+});
+
+test("rejects reminder dates outside today to roughly 13 months", async () => {
+  const futureYear = new Date().getUTCFullYear() + 3;
+  for (const date of ["2020-01-01", `${futureYear}-01-01`]) {
+    const fetchImpl = mockFetch([]);
+    const response = await handleRequest(
+      makeRequest({ ...validBody, fallDate: date }),
+      env,
+      fetchImpl,
+    );
+    assert.equal(response.status, 400, `expected 400 for ${date}`);
+    assert.equal((await response.json()).error, "invalid_date");
+    assert.equal(fetchImpl.calls.length, 0);
+  }
+});
+
+test("worker location allowlist stays in sync with locations.csv", async () => {
+  const { LOCATIONS } = await import("../src/locations.js");
+  const csv = await readFile(
+    new URL("../../backend/data/locations.csv", import.meta.url),
+    "utf8",
+  );
+  const rows = csv.trim().split(/\r?\n/).slice(1);
+  const parseRow = (line) => {
+    const fields = [];
+    let current = "";
+    let quoted = false;
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      if (quoted) {
+        if (ch === '"' && line[i + 1] === '"') {
+          current += '"';
+          i += 1;
+        } else if (ch === '"') {
+          quoted = false;
+        } else {
+          current += ch;
+        }
+      } else if (ch === '"') {
+        quoted = true;
+      } else if (ch === ",") {
+        fields.push(current);
+        current = "";
+      } else {
+        current += ch;
+      }
+    }
+    fields.push(current);
+    return fields;
+  };
+  const expected = new Map(
+    rows.map((row) => {
+      const [id, city, province] = parseRow(row);
+      return [id, [city, province.toUpperCase()]];
+    }),
+  );
+
+  assert.equal(Object.keys(LOCATIONS).length, expected.size);
+  for (const [id, [city, province]] of expected) {
+    assert.deepEqual(LOCATIONS[id], [city, province], id);
+  }
 });
 
 test("requires express consent", async () => {
