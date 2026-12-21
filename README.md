@@ -2,7 +2,7 @@
 
 TireSwap recommends when to swap between summer and winter tires for any Canadian city or postal code. It uses daily temperature records from Environment and Climate Change Canada (ECCC) climate stations. The site runs as static files on GitHub Pages, so there is no server, account, or API key at runtime.
 
-Live site: https://connorajersch.github.io/tireswap/
+Live site: https://tireswap.app/
 
 ## How the dates are picked
 
@@ -54,7 +54,7 @@ Component docs: [backend/README.md](backend/README.md), [backend/API.md](backend
 1. Compiles the Rust backend, which is used at build time only.
 2. Refreshes the SQLite climate database with `--update-db`. The database is cached between runs, so only new data is downloaded.
 3. Runs `--precompute frontend/public/data`, which analyzes all 3,287 locations and writes `locations.json`, `map.json`, and `r/<id>.json` (one file per location).
-4. Builds the frontend with `VITE_DATA_MODE=static` and the `/tireswap/` base path.
+4. Builds the frontend with `VITE_DATA_MODE=static` and the base path reported by the Pages action (`/` on the `tireswap.app` custom domain).
 5. Deploys `frontend/dist` to GitHub Pages.
 
 One-time setup: in the repository Settings, open Pages and set Source to GitHub Actions.
