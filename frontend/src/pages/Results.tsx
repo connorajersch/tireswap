@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Navigate, useSearchParams } from "react-router-dom";
 import { type OptimalDatesResponse, dataMode, getOptimalDates } from "../api/client";
 import { errorMessage } from "../api/errors";
-import { locationById } from "../api/staticClient";
+import { locationById, nearestLocationTo } from "../api/staticClient";
 import Reminders from "../components/Reminders";
 import WhyTheseDates from "../components/WhyTheseDates";
 import { trackEvent } from "../lib/analytics";
@@ -19,6 +19,7 @@ import {
   cityOf,
   placeFromLocation,
   placeFromParams,
+  placeWithNearest,
   provinceOf,
 } from "../lib/place";
 import { TYPICAL_SEASON } from "../lib/wheel";
@@ -172,18 +173,26 @@ const Results = () => {
   const whyRef = useRef<HTMLElement>(null);
   const trackedLoad = useRef<string | null>(null);
 
-  // With a data id, the place name comes from locations.json, never from the URL.
+  // Resolve the place name from locations.json, never from the URL. With a data id
+  // look it up directly; without one use the city nearest the coordinates.
   useEffect(() => {
     const base = placeFromParams(new URLSearchParams(query));
     setResolvedPlace(base);
-    if (!base?.dataId || dataMode !== "static") {
+    if (!base || dataMode !== "static") {
       return undefined;
     }
     let cancelled = false;
-    locationById(base.dataId)
-      .then((location) => {
-        if (!cancelled && location) {
-          setResolvedPlace(placeFromLocation(location));
+    const resolve = base.dataId
+      ? locationById(base.dataId).then((location) =>
+          location ? placeFromLocation(location) : null,
+        )
+      : nearestLocationTo(base.lat, base.lon).then((location) =>
+          location ? placeWithNearest(base, location) : null,
+        );
+    resolve
+      .then((resolved) => {
+        if (!cancelled && resolved) {
+          setResolvedPlace(resolved);
         }
       })
       .catch(() => {});

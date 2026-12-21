@@ -55,13 +55,18 @@ const makeRequest = (
   return new Request(`https://api.tireswap.app${path}`, init);
 };
 
-const mockFetch = (emailOctopusResponses = [], { turnstileSuccess = true } = {}) => {
+const mockFetch = (
+  emailOctopusResponses = [],
+  { turnstileSuccess = true, turnstileHostname = "tireswap.app" } = {},
+) => {
   const calls = [];
   const fn = async (url, init = {}) => {
     const href = String(url);
     calls.push({ url: href, init });
     if (href === TURNSTILE_URL) {
-      return new Response(JSON.stringify({ success: turnstileSuccess }), {
+      const payload = { success: turnstileSuccess };
+      if (turnstileHostname !== null) payload.hostname = turnstileHostname;
+      return new Response(JSON.stringify(payload), {
         status: 200,
         headers: { "content-type": "application/json" },
       });
@@ -183,6 +188,58 @@ test("rejects a Turnstile verification failure", async () => {
   assert.equal(fetchImpl.emailOctopusCalls().length, 0);
 });
 
+test("accepts a Turnstile verification for an allowed hostname", async () => {
+  for (const hostname of ["tireswap.app", "www.tireswap.app", "TIRESWAP.APP"]) {
+    const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }], {
+      turnstileHostname: hostname,
+    });
+    const response = await handleRequest(makeRequest(), env, fetchImpl);
+
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).state, "confirmation_sent");
+    assert.equal(fetchImpl.turnstileCalls().length, 1);
+    assert.equal(fetchImpl.emailOctopusCalls().length, 1);
+  }
+});
+
+test("rejects a successful Turnstile verification with a foreign hostname", async () => {
+  for (const hostname of ["evil.example", "tireswap.app.evil.example", ""]) {
+    const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }], {
+      turnstileHostname: hostname,
+    });
+    const response = await handleRequest(makeRequest(), env, fetchImpl);
+
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error, "turnstile_failed");
+    assert.equal(fetchImpl.turnstileCalls().length, 1);
+    assert.equal(fetchImpl.emailOctopusCalls().length, 0);
+  }
+});
+
+test("rejects a Turnstile response with no hostname field", async () => {
+  const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }], {
+    turnstileHostname: null,
+  });
+  const response = await handleRequest(makeRequest(), env, fetchImpl);
+
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error, "turnstile_failed");
+  assert.equal(fetchImpl.emailOctopusCalls().length, 0);
+});
+
+test("honors the TURNSTILE_HOSTNAMES override", async () => {
+  const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }], {
+    turnstileHostname: "localhost",
+  });
+  const response = await handleRequest(makeRequest(), {
+    ...env,
+    TURNSTILE_HOSTNAMES: "localhost",
+  }, fetchImpl);
+
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).state, "confirmation_sent");
+});
+
 test("rejects a missing Turnstile token before verification", async () => {
   const fetchImpl = mockFetch([]);
   const response = await handleRequest(
@@ -285,6 +342,92 @@ test("in-memory fallback rate limit rejects after the limit without the binding"
   );
   assert.equal(blocked.status, 429);
   assert.equal(blockedFetch.calls.length, 0);
+});
+
+test("rate limit keys normalize IPv6 clients to their /64 prefix and leave IPv4 alone", async () => {
+  const keys = [];
+  const limiter = {
+    async limit({ key }) {
+      keys.push(key);
+      return { success: true };
+    },
+  };
+  const rateLimitEnv = {
+    ...env,
+    DISABLE_RATE_LIMIT: "",
+    RATE_LIMITER: limiter,
+  };
+  const addresses = [
+    "2001:db8:abcd:1::10",
+    "2001:0db8:ABCD:0001:ffff:ffff:ffff:ffff",
+    "2001:db8:abcd:2::10",
+    "::ffff:198.51.100.7",
+    "198.51.100.20",
+    "198.51.100.21",
+  ];
+  for (const ip of addresses) {
+    const response = await handleRequest(
+      makeRequest(validBody, { headers: { "CF-Connecting-IP": ip } }),
+      rateLimitEnv,
+      mockFetch([{ status: 201, body: { status: "pending" } }]),
+    );
+    assert.equal(response.status, 200);
+  }
+  assert.deepEqual(keys, [
+    "2001:db8:abcd:1::/64",
+    "2001:db8:abcd:1::/64",
+    "2001:db8:abcd:2::/64",
+    "198.51.100.7",
+    "198.51.100.20",
+    "198.51.100.21",
+  ]);
+});
+
+test("IPv6 addresses in the same /64 share one in-memory rate limit bucket", async () => {
+  const rateLimitEnv = { ...env, DISABLE_RATE_LIMIT: "" };
+  const addresses = [
+    "2001:db8:8440:1::1",
+    "2001:db8:8440:1::2",
+    "2001:db8:8440:1:abcd::3",
+  ];
+  for (let i = 0; i < 10; i += 1) {
+    const response = await handleRequest(
+      makeRequest(validBody, {
+        headers: { "CF-Connecting-IP": addresses[i % addresses.length] },
+      }),
+      rateLimitEnv,
+      mockFetch([{ status: 201, body: { status: "pending" } }]),
+    );
+    assert.equal(response.status, 200);
+  }
+
+  const blocked = await handleRequest(
+    makeRequest(validBody, {
+      headers: { "CF-Connecting-IP": "2001:db8:8440:1::99" },
+    }),
+    rateLimitEnv,
+    mockFetch([]),
+  );
+  assert.equal(blocked.status, 429);
+  assert.equal((await blocked.json()).error, "rate_limited");
+
+  const otherPrefix = await handleRequest(
+    makeRequest(validBody, {
+      headers: { "CF-Connecting-IP": "2001:db8:8440:2::1" },
+    }),
+    rateLimitEnv,
+    mockFetch([{ status: 201, body: { status: "pending" } }]),
+  );
+  assert.equal(otherPrefix.status, 200);
+});
+
+test("IPv4 rate limit buckets are unaffected and remain per full address", () => {
+  const now = 1_800_000_000_000;
+  for (let i = 0; i < 10; i += 1) {
+    assert.equal(memoryRateLimited("198.51.100.40", now), false);
+  }
+  assert.equal(memoryRateLimited("198.51.100.40", now), true);
+  assert.equal(memoryRateLimited("198.51.100.41", now), false);
 });
 
 test("rejects an invalid email before calling EmailOctopus", async () => {
@@ -494,13 +637,16 @@ test("rejects localhost origins by default", async () => {
 });
 
 test("allows localhost origins only when explicitly configured for local dev", async () => {
-  const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }]);
+  const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }], {
+    turnstileHostname: "localhost",
+  });
   const response = await handleRequest(
     makeRequest(validBody, { origin: "http://localhost:5173" }),
     {
       ...env,
       ALLOWED_ORIGINS:
         "https://tireswap.app,https://www.tireswap.app,http://localhost:5173,http://localhost:4173",
+      TURNSTILE_HOSTNAMES: "localhost",
     },
     fetchImpl,
   );

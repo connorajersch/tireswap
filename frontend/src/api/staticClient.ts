@@ -183,6 +183,16 @@ export const locationById = async (dataId: string): Promise<SearchLocation | nul
   return entry ? toSearchLocation(entry) : null;
 };
 
+/** Locate the indexed entry nearest to a coordinate pair; null when the index is empty. */
+export const nearestLocationTo = async (
+  latitude: number,
+  longitude: number,
+): Promise<SearchLocation | null> => {
+  const locations = await loadIndex();
+  const nearest = nearestLocation(locations, latitude, longitude);
+  return nearest ? toSearchLocation(nearest) : null;
+};
+
 /** The largest cities, for a search box nobody has typed in yet. */
 export const popularLocationsStatic = async (count: number): Promise<SearchLocation[]> =>
   (await loadIndex())
