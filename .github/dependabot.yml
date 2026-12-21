@@ -4,6 +4,13 @@ updates:
     directory: /frontend
     schedule:
       interval: weekly
+    ignore:
+      # typescript-eslint 8.x supports TypeScript <6.1; TS 7 is the native port.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      # eslint-plugin-react 7.37.5 supports ESLint up to 9.x.
+      - dependency-name: "eslint"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: npm
     directory: /worker
