@@ -216,7 +216,23 @@ async function subscribeWithEmailOctopus({
     return "updated";
   }
 
-  return "pending";
+  if (status === "pending") {
+    const resendRes = await fetchImpl(`${base}/lists/${listId}/contacts`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        email_address: email,
+        fields: updateFields,
+        status: "pending",
+      }),
+    });
+    if (!resendRes.ok) {
+      throw new Error(`resend_${resendRes.status}${await safeErrorDetail(resendRes)}`);
+    }
+    return "confirmation_sent";
+  }
+
+  return "confirmation_sent";
 }
 
 async function resolveListId(env, fetchImpl, base, headers) {

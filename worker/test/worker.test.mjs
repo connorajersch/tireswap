@@ -93,6 +93,21 @@ test("updates an existing subscribed contact without changing status", async () 
   assert.equal(sent.fields.FallDate, null);
 });
 
+test("resends confirmation for an existing pending contact", async () => {
+  const fetchImpl = mockFetch([
+    { status: 409, body: {} },
+    { status: 200, body: { status: "pending" } },
+    { status: 200, body: { status: "pending" } },
+  ]);
+  const response = await handleRequest(makeRequest(), env, fetchImpl);
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.state, "confirmation_sent");
+  assert.equal(fetchImpl.calls.length, 3);
+  assert.equal(JSON.parse(fetchImpl.calls[2].init.body).status, "pending");
+});
+
 test("re-enters double opt-in for an unsubscribed contact", async () => {
   const fetchImpl = mockFetch([
     { status: 409, body: {} },
