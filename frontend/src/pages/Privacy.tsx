@@ -57,15 +57,16 @@ const Privacy = () => {
             at api.tireswap.app that handles email reminder signups. When you submit the
             signup form, the Worker receives your email address, city, province, the
             spring and/or fall swap dates you choose, whether you opted in to news and
-            offers, your consent confirmation, the signup source, and the hidden anti-spam
-            field. It also reads your IP address from the CF-Connecting-IP request header.
-            The Worker validates these fields, uses your IP address to rate-limit repeated
-            signups, and forwards your email address, city, province, reminder dates, news
-            and offers choice, and signup source to EmailOctopus. The Worker does not
-            store signup data in a database. It keeps IP addresses only in memory, with a
-            10-minute rate-limit window. Cloudflare may keep standard request logs, which
-            can include your IP address, browser user agent, and request time, for
-            security and abuse prevention under{" "}
+            offers, your consent confirmation, the signup source, the hidden anti-spam
+            field, and a Cloudflare Turnstile verification token that Cloudflare checks
+            for automated abuse. It also reads your IP address from the CF-Connecting-IP
+            request header. The Worker validates these fields, uses your IP address to
+            rate-limit repeated signups, and forwards your email address, city, province,
+            reminder dates, news and offers choice, and signup source to EmailOctopus. The
+            Worker does not store signup data in a database. It keeps IP addresses only in
+            memory, for a rate-limit window of about one minute. Cloudflare may keep
+            standard request logs, which can include your IP address, browser user agent,
+            and request time, for security and abuse prevention under{" "}
             <a
               href="https://www.cloudflare.com/privacypolicy/"
               target="_blank"
@@ -151,8 +152,9 @@ const Privacy = () => {
             that consent separately by contacting us; the unsubscribe link in any reminder
             email also stops all messages, including news and offers. When you
             unsubscribe, we mark your contact record as unsubscribed and stop sending you
-            reminder emails. We will not send reminders again unless a new signup for that
-            address is confirmed by email.
+            reminder emails. The public signup form will not resubscribe an unsubscribed
+            address; to receive reminders again, contact{" "}
+            <a href="mailto:privacy@tireswap.app">privacy@tireswap.app</a>.
           </p>
           <p>If you do not confirm your address, you will not receive reminders.</p>
         </div>
