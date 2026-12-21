@@ -173,6 +173,16 @@ export const toSearchLocation = (entry: IndexEntry): SearchLocation => ({
   data_id: entry.id,
 });
 
+/** Look up one indexed location by its data id (e.g. "c-6167865"); null when unknown. */
+export const locationById = async (dataId: string): Promise<SearchLocation | null> => {
+  if (!/^[a-z0-9-]{1,64}$/.test(dataId)) {
+    return null;
+  }
+  const locations = await loadIndex();
+  const entry = locations.find((location) => location.id === dataId);
+  return entry ? toSearchLocation(entry) : null;
+};
+
 /** The largest cities, for a search box nobody has typed in yet. */
 export const popularLocationsStatic = async (count: number): Promise<SearchLocation[]> =>
   (await loadIndex())
