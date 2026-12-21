@@ -3,6 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Anti-framing (frame-ancestors) and X-Frame-Options are ignored in meta
+      tags; they are set at the edge by the Cloudflare Response Header Transform
+      Rule for tireswap.app. style-src has no 'unsafe-inline': the production
+      build emits only external CSS and React applies inline styles via CSSOM.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self' https://cloud.umami.is; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self' https://cloud.umami.is https://api.tireswap.app; form-action 'self'"
+    />
     <meta
       name="description"
       content="When to swap your winter and summer tires, worked out from the weather stations around your town in Canada."
