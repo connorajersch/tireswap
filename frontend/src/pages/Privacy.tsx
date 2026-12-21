@@ -20,10 +20,12 @@ const Privacy = () => {
           <h2>What we collect</h2>
           <p>
             We use Umami Cloud to count pageviews and actions such as opening the reminder
-            panel or downloading calendar dates. The events we send contain an event name,
-            a city identifier (for example, c-6167865), province, whether the search was
-            by city or postal code, and the action type. We do not send your postal code,
-            precise location, search query, email address, or account details.
+            panel, downloading calendar dates, or signing up for email reminders. The
+            events we send contain an event name, a city identifier (for example,
+            c-6167865), province, whether the search was by city or postal code, and
+            details about the action, such as the calendar export method, which reminder
+            seasons you selected, or the signup response state. We do not send your postal
+            code, precise location, search query, email address, or account details.
           </p>
           <p>
             Search runs in your browser against a bundled location list, so your search
@@ -47,9 +49,32 @@ const Privacy = () => {
             >
               GitHub&apos;s Privacy Statement
             </a>
-            . Cloudflare provides DNS for tireswap.app. Results links include the postal
-            code you searched, so GitHub&apos;s server logs may record it. Keep that in
-            mind when sharing a results link.
+            . Results links include the postal code you searched, so GitHub&apos;s server
+            logs may record it. Keep that in mind when sharing a results link.
+          </p>
+          <p>
+            Cloudflare provides DNS and email routing for tireswap.app and runs the Worker
+            at api.tireswap.app that handles email reminder signups. When you submit the
+            signup form, the Worker receives your email address, city, province, the
+            spring and/or fall swap dates you choose, whether you opted in to news and
+            offers, your consent confirmation, the signup source, the hidden anti-spam
+            field, and a Cloudflare Turnstile verification token that Cloudflare checks
+            for automated abuse. It also reads your IP address from the CF-Connecting-IP
+            request header. The Worker validates these fields, uses your IP address to
+            rate-limit repeated signups, and forwards your email address, city, province,
+            reminder dates, news and offers choice, and signup source to EmailOctopus. The
+            Worker does not store signup data in a database. It keeps IP addresses only in
+            memory, for a rate-limit window of about one minute. Cloudflare may keep
+            standard request logs, which can include your IP address, browser user agent,
+            and request time, for security and abuse prevention under{" "}
+            <a
+              href="https://www.cloudflare.com/privacypolicy/"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Cloudflare&apos;s Privacy Policy
+            </a>
+            .
           </p>
           <p>
             If you use Add to Google Calendar,{" "}
@@ -70,20 +95,25 @@ const Privacy = () => {
             Email reminders are optional. If you sign up, we collect your email address,
             city, province, the spring and/or fall swap dates you choose, whether you also
             opted in to occasional news and offers, the source of your signup, and records
-            of your consent, including signup and confirmation times.
+            of your consent, including signup and confirmation times. The Cloudflare
+            Worker also receives your IP address and the hidden anti-spam field as
+            described above, but does not forward them to EmailOctopus.
           </p>
           <p>
             We use this information to send the reminders you requested, confirm your
             subscription, manage your preferences, and prevent abuse. Our email provider
             may also log your IP address, browser details, and timestamps for security and
-            deliverability. We do not collect your postal code, precise location, or search
-            query for the email list.
+            deliverability. We do not collect your postal code, precise location, or
+            search query for the email list.
           </p>
           <p>
-            We keep your reminder information while you are subscribed. If you unsubscribe
-            or ask us to delete it, we remove you from the active list and keep only the
-            minimum needed to honor your unsubscribe request, unless a longer period is
-            required by law.
+            We keep your reminder information while you are subscribed. If you
+            unsubscribe, we mark your contact record as unsubscribed and stop sending you
+            reminder emails. We keep your contact record, including your email address,
+            city, province, reminder dates, news and offers choice, and signup source,
+            marked as unsubscribed, to honor your unsubscribe request, unless you ask us
+            to delete it or a longer period is required by law. If you ask us to delete
+            your information, we remove your contact record.
           </p>
         </div>
 
@@ -120,7 +150,11 @@ const Privacy = () => {
             includes an unsubscribe link. You can withdraw consent at any time by using
             that link or contacting us. If you opt in to news and offers, you can withdraw
             that consent separately by contacting us; the unsubscribe link in any reminder
-            email also stops all messages.
+            email also stops all messages, including news and offers. When you
+            unsubscribe, we mark your contact record as unsubscribed and stop sending you
+            reminder emails. The public signup form will not resubscribe an unsubscribed
+            address; to receive reminders again, contact{" "}
+            <a href="mailto:privacy@tireswap.app">privacy@tireswap.app</a>.
           </p>
           <p>If you do not confirm your address, you will not receive reminders.</p>
         </div>
@@ -142,10 +176,11 @@ const Privacy = () => {
               EmailOctopus
             </a>{" "}
             (Three Hearts Digital Ltd., UK) provides email delivery and stores contact
-            lists with Amazon Web Services in the European Union, primarily Ireland; emails
-            are sent from the EU. EmailOctopus acts as our processor under its data
+            lists with Amazon Web Services in the European Union, primarily Ireland;
+            emails are sent from the EU. EmailOctopus acts as our processor under its data
             processing terms. GitHub provides hosting. Cloudflare provides DNS and email
-            routing. These providers may process data outside Canada.
+            routing, and runs the Worker that receives email reminder signups. These
+            providers may process data outside Canada.
           </p>
         </div>
 
@@ -155,8 +190,7 @@ const Privacy = () => {
             We honor Do Not Track browser signals. You can also block cloud.umami.is with
             a browser privacy tool; TireSwap will still work. You can unsubscribe from
             reminder emails at any time using the link in each reminder email or by
-            contacting us.
-            Under Canada&apos;s{" "}
+            contacting us. Under Canada&apos;s{" "}
             <a
               href="https://laws-lois.justice.gc.ca/eng/acts/P-8.6/"
               target="_blank"
