@@ -74,7 +74,7 @@ cargo run --release --manifest-path backend/Cargo.toml -- --db-path backend/tire
 
 ## API mode (local development)
 
-The backend can also run as an HTTP server instead of a static build. The live site does not use this path, but the frontend supports it for local work.
+The backend can also run as an HTTP server instead of a static build. The live site does not use this path, but the frontend supports it for local work. By default the server binds `127.0.0.1`; pass `--host` explicitly to expose it on the LAN.
 
 - `GET /health` is public.
 - `GET /api/optimal-dates?latitude=...&longitude=...[&num_stations=5]` returns the recommendation.

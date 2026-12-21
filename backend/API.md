@@ -83,9 +83,14 @@ cargo run -- --serve
 # Start on a custom port
 cargo run -- --serve --port 8080
 
+# Allow access from the local network (not recommended for development)
+cargo run -- --serve --host 0.0.0.0
+
 # Use a custom database file
 cargo run -- --serve --db-path /path/to/custom.db
 ```
+
+By default the server binds `127.0.0.1` (local machine only). Use `--host` to override the bind address if LAN access is needed.
 
 ## Endpoints
 

@@ -47,12 +47,17 @@ cargo run -- --serve
 # Start on a custom port
 cargo run -- --serve --port 8080
 
+# Allow access from the local network (not recommended for development)
+cargo run -- --serve --host 0.0.0.0
+
 # Use a custom database file
 cargo run -- --serve --db-path /path/to/custom.db
 
 # Search a different locations file
 cargo run -- --serve --locations path/to/locations.csv
 ```
+
+By default the server binds `127.0.0.1` (local machine only). Use `--host` to override the bind address if LAN access is needed.
 
 Once running, the API will be available at `http://localhost:3000` (or your custom port).
 
@@ -217,6 +222,7 @@ Options:
       --locations <PATH>             Locations CSV used by --precompute and /api/search [default: backend/data/locations.csv]
       --map-tiles <PATH>             Map tiles CSV used by --precompute [default: backend/data/map_tiles.csv]
       --port <PORT>                  Port to run the API server on [default: 3000]
+      --host <HOST>                  Host address to bind the API server to (use 0.0.0.0 to allow LAN access) [default: 127.0.0.1]
       --db-path <DB_PATH>            Database file path [default: tireswap.db]
       --update-db                    Update the database with latest weather station and climate data
       --full-refresh                 With --update-db, re-download every year in the analysis window
@@ -237,6 +243,7 @@ Options:
 - **`--locations`**: Locations CSV for `--precompute` and the API server's `/api/search` (default `backend/data/locations.csv`)
 - **`--map-tiles`**: Map tiles CSV for `--precompute` (default `backend/data/map_tiles.csv`)
 - **`--port`**: Specify the port for the API server (default: 3000)
+- **`--host`**: Host address to bind the API server to (default: `127.0.0.1`; use `0.0.0.0` only when LAN access is needed)
 - **`--db-path`**: Path to the SQLite database file (default: tireswap.db)
 - **`--update-db`**: Fetches and stores weather station and climate data. Run this once initially, then periodically to refresh data. Only data that is new since the last run is downloaded.
 - **`--full-refresh`**: Use with `--update-db` to ignore the recorded fetch state and download every year in the analysis window again.
