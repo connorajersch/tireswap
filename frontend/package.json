@@ -13,13 +13,13 @@
   },
   "dependencies": {
     "@fontsource-variable/anybody": "^5.3.1",
-    "react": "^18.2.0",
+    "react": "^19.3.1",
     "react-dom": "^18.2.0",
     "react-router-dom": "^7.18.8"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
-    "@types/react": "^18.2.61",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^18.2.19",
     "@typescript-eslint/eslint-plugin": "^8.77.0",
     "@typescript-eslint/parser": "^8.77.0",
