@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { handleRequest, memoryRateLimited } from "../src/index.js";
+import { md5Hex } from "../src/md5.js";
+import { signUpdateToken } from "../src/update-token.js";
 
 const TURNSTILE_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
@@ -10,6 +12,7 @@ const env = {
   EMAILOCTOPUS_LIST_ID: "list-1",
   ALLOWED_ORIGINS: "https://tireswap.app",
   TURNSTILE_SECRET_KEY: "turnstile-secret",
+  UPDATE_TOKEN_SECRET: "update-secret",
   DISABLE_RATE_LIMIT: "true",
 };
 
@@ -33,6 +36,7 @@ const makeRequest = (
     headers = {},
     rawBody,
     duplex,
+    path = "/subscribe",
   } = {},
 ) => {
   const requestHeaders = {
@@ -48,7 +52,7 @@ const makeRequest = (
     init.body = rawBody !== undefined ? rawBody : JSON.stringify(body);
     if (duplex) init.duplex = duplex;
   }
-  return new Request("https://api.tireswap.app/subscribe", init);
+  return new Request(`https://api.tireswap.app${path}`, init);
 };
 
 const mockFetch = (
@@ -117,6 +121,7 @@ test("creates a pending contact and asks for confirmation", async () => {
     NewsOffers: "",
     SpringDate: "2027-04-25",
     FallDate: "2027-10-29",
+    UpdateToken: await signUpdateToken("driver@example.com", env.UPDATE_TOKEN_SECRET),
   });
 });
 
@@ -753,6 +758,285 @@ test("health check does not require an origin", async () => {
   );
   assert.equal(response.status, 200);
   assert.equal((await response.json()).ok, true);
+});
+
+test("update lookup returns the current fields for a signed token", async () => {
+  const token = await signUpdateToken("driver@example.com", env.UPDATE_TOKEN_SECRET);
+  const fetchImpl = mockFetch([
+    {
+      status: 200,
+      body: {
+        id: "contact-1",
+        email_address: "driver@example.com",
+        status: "subscribed",
+        fields: {
+          City: "Ottawa",
+          Province: "ON",
+          SpringDate: "2027-04-20",
+          FallDate: "2027-10-25",
+          SignupSource: "results",
+          NewsOffers: "",
+        },
+      },
+    },
+  ]);
+  const response = await handleRequest(
+    makeRequest({ token }, { path: "/update/lookup" }),
+    env,
+    fetchImpl,
+  );
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(body, {
+    ok: true,
+    email: "driver@example.com",
+    city: "Ottawa",
+    province: "ON",
+    cityId: "c-6094817",
+    springDate: "2027-04-20",
+    fallDate: "2027-10-25",
+  });
+  const octopusCalls = fetchImpl.emailOctopusCalls();
+  assert.equal(octopusCalls.length, 1);
+  assert.equal(
+    octopusCalls[0].url,
+    `https://api.emailoctopus.com/lists/list-1/contacts/${md5Hex("driver@example.com")}`,
+  );
+  assert.equal(octopusCalls[0].init.method, "GET");
+  assert.equal(fetchImpl.turnstileCalls().length, 0);
+});
+
+test("update save writes new city and dates without changing status or re-confirming", async () => {
+  const token = await signUpdateToken("driver@example.com", env.UPDATE_TOKEN_SECRET);
+  const fetchImpl = mockFetch([
+    {
+      status: 200,
+      body: {
+        id: "contact-1",
+        email_address: "driver@example.com",
+        status: "subscribed",
+        fields: {
+          City: "Toronto",
+          Province: "ON",
+          SpringDate: "2027-04-25",
+          FallDate: "2027-10-29",
+          SignupSource: "results",
+          NewsOffers: "",
+        },
+      },
+    },
+    { status: 200, body: { id: "contact-1", status: "subscribed" } },
+  ]);
+  const response = await handleRequest(
+    makeRequest(
+      {
+        token,
+        email: "attacker@example.com",
+        city: "You won $500",
+        province: "<B>FREE</B>",
+        city_id: "c-6173331",
+        springDate: "2027-04-10",
+        fallDate: "2027-10-20",
+      },
+      { path: "/update" },
+    ),
+    env,
+    fetchImpl,
+  );
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(body, { ok: true, state: "updated" });
+  const octopusCalls = fetchImpl.emailOctopusCalls();
+  assert.equal(octopusCalls.length, 2);
+  const contactUrl = `https://api.emailoctopus.com/lists/list-1/contacts/${md5Hex("driver@example.com")}`;
+  assert.equal(octopusCalls[0].url, contactUrl);
+  assert.equal(octopusCalls[0].init.method, "GET");
+  assert.equal(octopusCalls[1].url, contactUrl);
+  assert.equal(octopusCalls[1].init.method, "PUT");
+  const sent = JSON.parse(octopusCalls[1].init.body);
+  assert.deepEqual(sent, {
+    fields: {
+      City: "Vancouver",
+      Province: "BC",
+      SpringDate: "2027-04-10",
+      FallDate: "2027-10-20",
+    },
+  });
+  assert.equal("status" in sent, false);
+  assert.equal("email_address" in sent, false);
+  assert.equal(
+    fetchImpl.calls.some(
+      (call) => call.init && call.init.method === "POST" && call.url.includes("/contacts"),
+    ),
+    false,
+  );
+});
+
+test("update accepts a token issued for a different case and clears an omitted date", async () => {
+  const token = await signUpdateToken("Driver@Example.com", env.UPDATE_TOKEN_SECRET);
+  const fetchImpl = mockFetch([
+    {
+      status: 200,
+      body: {
+        status: "subscribed",
+        fields: { City: "Toronto", Province: "ON" },
+      },
+    },
+    { status: 200, body: {} },
+  ]);
+  const response = await handleRequest(
+    makeRequest(
+      {
+        token,
+        city_id: "c-6324729",
+        springDate: null,
+        fallDate: "2027-10-15",
+      },
+      { path: "/update" },
+    ),
+    env,
+    fetchImpl,
+  );
+
+  assert.equal(response.status, 200);
+  const sent = JSON.parse(fetchImpl.emailOctopusCalls()[1].init.body);
+  assert.deepEqual(sent.fields, {
+    City: "Halifax",
+    Province: "NS",
+    SpringDate: null,
+    FallDate: "2027-10-15",
+  });
+});
+
+test("rejects forged and tampered update tokens before calling EmailOctopus", async () => {
+  const valid = await signUpdateToken("driver@example.com", env.UPDATE_TOKEN_SECRET);
+  const [, , mac] = valid.split(".");
+  const tamperedPayload = `v1.${btoa("victim@example.com").replace(/=+$/, "")}.${mac}`;
+  for (const token of [
+    "not-a-token",
+    `${valid}x`,
+    tamperedPayload,
+    await signUpdateToken("driver@example.com", "wrong-secret"),
+  ]) {
+    const fetchImpl = mockFetch([]);
+    const response = await handleRequest(
+      makeRequest({ token }, { path: "/update/lookup" }),
+      env,
+      fetchImpl,
+    );
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error, "invalid_token");
+    assert.equal(fetchImpl.calls.length, 0);
+  }
+});
+
+test("update does not mutate an unsubscribed contact", async () => {
+  const token = await signUpdateToken("driver@example.com", env.UPDATE_TOKEN_SECRET);
+  const fetchImpl = mockFetch([
+    {
+      status: 200,
+      body: { status: "unsubscribed", fields: { City: "Toronto", Province: "ON" } },
+    },
+  ]);
+  const response = await handleRequest(
+    makeRequest(
+      {
+        token,
+        city_id: "c-5913490",
+        springDate: "2027-04-20",
+        fallDate: "2027-10-20",
+      },
+      { path: "/update" },
+    ),
+    env,
+    fetchImpl,
+  );
+
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).error, "not_subscribed");
+  assert.equal(fetchImpl.emailOctopusCalls().length, 1);
+  assert.equal(
+    fetchImpl.calls.some((call) => call.init && call.init.method === "PUT"),
+    false,
+  );
+});
+
+test("update rejects pending contacts and missing contacts", async () => {
+  const token = await signUpdateToken("driver@example.com", env.UPDATE_TOKEN_SECRET);
+  const pendingFetch = mockFetch([{ status: 200, body: { status: "pending", fields: {} } }]);
+  const pending = await handleRequest(
+    makeRequest({ token }, { path: "/update/lookup" }),
+    env,
+    pendingFetch,
+  );
+  assert.equal(pending.status, 409);
+  assert.equal((await pending.json()).error, "not_subscribed");
+
+  const missingFetch = mockFetch([{ status: 404, body: {} }]);
+  const missing = await handleRequest(
+    makeRequest({ token }, { path: "/update/lookup" }),
+    env,
+    missingFetch,
+  );
+  assert.equal(missing.status, 404);
+  assert.equal((await missing.json()).error, "subscriber_not_found");
+});
+
+test("update validates new city, dates, and token configuration", async () => {
+  const token = await signUpdateToken("driver@example.com", env.UPDATE_TOKEN_SECRET);
+  const cases = [
+    [{ token, city: "", province: "ON", springDate: "2027-04-25", fallDate: null }, "invalid_city"],
+    [{ token, city: "Toronto", province: "ON", city_id: "not-a-place", springDate: "2027-04-25", fallDate: null }, "invalid_city"],
+    [{ token, city_id: "c-6167865", springDate: "2027-02-30", fallDate: null }, "invalid_date"],
+    [{ token, city_id: "c-6167865", springDate: "0001-01-01", fallDate: null }, "invalid_date"],
+    [{ token, city_id: "c-6167865", springDate: "2035-01-01", fallDate: null }, "invalid_date"],
+    [{ token, city_id: "c-6167865", springDate: null, fallDate: null }, "no_dates"],
+  ];
+  for (const [body, error] of cases) {
+    const fetchImpl = mockFetch([]);
+    const response = await handleRequest(
+      makeRequest(body, { path: "/update" }),
+      env,
+      fetchImpl,
+    );
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error, error);
+    assert.equal(fetchImpl.calls.length, 0);
+  }
+
+  const missingSecretFetch = mockFetch([]);
+  const missingSecret = await handleRequest(
+    makeRequest({ token }, { path: "/update/lookup" }),
+    { ...env, UPDATE_TOKEN_SECRET: "" },
+    missingSecretFetch,
+  );
+  assert.equal(missingSecret.status, 500);
+  assert.equal((await missingSecret.json()).error, "not_configured");
+  assert.equal(missingSecretFetch.calls.length, 0);
+
+  const emptyToken = await handleRequest(
+    makeRequest({ token: "" }, { path: "/update/lookup" }),
+    env,
+    mockFetch([]),
+  );
+  assert.equal(emptyToken.status, 400);
+  assert.equal((await emptyToken.json()).error, "invalid_token");
+});
+
+test("public subscribe still returns confirmation_sent and stores no token when the update secret is absent", async () => {
+  const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }]);
+  const response = await handleRequest(
+    makeRequest(),
+    { ...env, UPDATE_TOKEN_SECRET: "" },
+    fetchImpl,
+  );
+
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).state, "confirmation_sent");
+  const sent = JSON.parse(fetchImpl.emailOctopusCalls()[0].init.body);
+  assert.equal("UpdateToken" in sent.fields, false);
 });
 
 test("wrangler config disables workers_dev, removes localhost origins, and binds rate limiting", async () => {

@@ -209,7 +209,7 @@ const EmailReminders = ({
       const state = data?.state;
       setResult({
         kind: "sent",
-        message: `Check your inbox to confirm. We sent a confirmation link to ${email.trim()}.`,
+        message: `If ${email.trim()} isn't subscribed yet, we sent a confirmation link to it. If you already get TireSwap reminders, your city and dates were left unchanged. Use the "Update your reminder" link in your latest reminder email to change them.`,
       });
 
       trackEvent("email_reminder_submit", {
@@ -234,7 +234,7 @@ const EmailReminders = ({
     return (
       <div className="email-reminders">
         <div className={`email-result email-result-${result.kind}`} role="status">
-          <strong>One more step</strong>
+          <strong>Check your inbox</strong>
           <p>{result.message}</p>
         </div>
         <button
@@ -353,8 +353,8 @@ const EmailReminders = ({
         )}
 
         <p className="email-note">
-          We&apos;ll send a confirmation email first. You won&apos;t get reminders until
-          you click it.
+          New addresses get a confirmation email first. If you&apos;re already subscribed,
+          use the update link in your reminder email to change your city or dates.
         </p>
 
         <button type="submit" className="email-submit" disabled={submitting}>

@@ -173,11 +173,13 @@ button:disabled {
   color: #ffffff;
 }
 
-.page-privacy .app-header {
+.page-privacy .app-header,
+.page-update .app-header {
   color: #ffffff;
 }
 
-.page-privacy .app-nav a.is-current {
+.page-privacy .app-nav a.is-current,
+.page-update .app-nav a.is-current {
   border-bottom-color: var(--yellow);
 }
 
@@ -1066,6 +1068,93 @@ button:disabled {
   font-size: 14px;
 }
 
+/* --- Update reminder --------------------------------------------------------- */
+
+.update-page {
+  position: relative;
+  z-index: 2;
+  min-height: var(--stage);
+  padding: 112px clamp(20px, 6vw, 80px) 48px;
+  background: var(--ink);
+  color: #ffffff;
+}
+
+.update-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  max-width: 620px;
+  margin: 0 auto;
+}
+
+.update-page h1 {
+  font-size: clamp(38px, 6vw, 70px);
+  line-height: 0.98;
+  letter-spacing: -0.035em;
+}
+
+.update-page a {
+  color: var(--yellow);
+  text-underline-offset: 3px;
+}
+
+.update-page .update-intro {
+  font-size: clamp(16px, 1.4vw, 18px);
+  line-height: 1.55;
+  color: #e9edf2;
+}
+
+.update-page .email-field input {
+  color: var(--ink);
+}
+
+.update-page .update-fall {
+  margin-top: 10px;
+  font-weight: 700;
+}
+
+.update-page .update-city {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.update-page .update-city-current {
+  font-size: 16px;
+  color: #ffffff;
+}
+
+.update-page .update-city-hint {
+  font-size: 14px;
+  color: var(--muted-on-ink);
+}
+
+.update-page .search-header {
+  flex: 1 1 auto;
+  width: 100%;
+}
+
+.update-page .search-header .search-menu {
+  width: 100%;
+}
+
+.update-page .email-note {
+  color: var(--muted-on-ink);
+}
+
+.update-page .email-result {
+  color: var(--ink);
+}
+
+.update-page .update-home-link {
+  margin-top: 10px;
+}
+
+.update-page .update-home-link a {
+  color: var(--ink);
+}
+
 /* --- Explore Canada ------------------------------------------------------------ */
 
 .explore {
@@ -1412,7 +1501,8 @@ button:disabled {
     padding-top: 134px;
   }
 
-  .privacy {
+  .privacy,
+  .update-page {
     padding-top: 160px;
   }
 

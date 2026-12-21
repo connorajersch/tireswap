@@ -62,11 +62,14 @@ const Privacy = () => {
             for automated abuse. It also reads your IP address from the CF-Connecting-IP
             request header. The Worker validates these fields, uses your IP address to
             rate-limit repeated signups, and forwards your email address, city, province,
-            reminder dates, news and offers choice, and signup source to EmailOctopus. The
-            Worker does not store signup data in a database. It keeps IP addresses only in
-            memory, for a rate-limit window of about one minute. Cloudflare may keep
-            standard request logs, which can include your IP address, browser user agent,
-            and request time, for security and abuse prevention under{" "}
+            reminder dates, news and offers choice, and signup source to EmailOctopus. If
+            you use the update link from a reminder email, the Worker receives the signed
+            update token, your new city, province, and reminder dates, checks that the
+            token matches your email address, and forwards those fields to EmailOctopus.
+            The Worker does not store signup or update data in a database. It keeps IP
+            addresses only in memory, for a rate-limit window of about one minute.
+            Cloudflare may keep standard request logs, which can include your IP address,
+            browser user agent, and request time, for security and abuse prevention under{" "}
             <a
               href="https://www.cloudflare.com/privacypolicy/"
               target="_blank"
@@ -147,13 +150,17 @@ const Privacy = () => {
           <p>
             We rely on your express consent to send reminder emails. We confirm your
             address by email before adding you to the reminder list. Every reminder email
-            includes an unsubscribe link. You can withdraw consent at any time by using
-            that link or contacting us. If you opt in to news and offers, you can withdraw
-            that consent separately by contacting us; the unsubscribe link in any reminder
-            email also stops all messages, including news and offers. When you
-            unsubscribe, we mark your contact record as unsubscribed and stop sending you
-            reminder emails. The public signup form will not resubscribe an unsubscribed
-            address; to receive reminders again, contact{" "}
+            includes an unsubscribe link and a link to update your city and reminder
+            dates. You can withdraw consent at any time by using that link or contacting
+            us. If you opt in to news and offers, you can withdraw that consent separately
+            by contacting us; the unsubscribe link in any reminder email also stops all
+            messages, including news and offers. When you unsubscribe, we mark your
+            contact record as unsubscribed and stop sending you reminder emails. The
+            update link only changes your reminder fields and will not reactivate an
+            unsubscribed contact. Submitting the public signup form with an address that
+            is already on the list does not change that subscriber&apos;s city, dates, or
+            consent status, and the form will not resubscribe an unsubscribed address; to
+            receive reminders again, contact{" "}
             <a href="mailto:privacy@tireswap.app">privacy@tireswap.app</a>.
           </p>
           <p>If you do not confirm your address, you will not receive reminders.</p>
