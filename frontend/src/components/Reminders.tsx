@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import EmailReminders from "./EmailReminders";
 import { type SwapEvent, downloadIcs, googleCalendarUrl } from "../lib/calendar";
 import { type Season, daysUntil, formatDay, nextDate } from "../lib/dates";
@@ -22,7 +22,12 @@ const Reminders = ({
   onClose,
 }: RemindersProps) => {
   const now = new Date();
-  const [tab, setTab] = useState<"calendar" | "email">("calendar");
+  const [tab, setTab] = useState<"calendar" | "email">("email");
+  useEffect(() => {
+    if (tab === "email") {
+      trackEvent("email_reminder_open", { city_id: cityId, province });
+    }
+  }, [tab, cityId, province]);
   const events: SwapEvent[] = [
     { tires: "summer" as const, day: season.summer },
     { tires: "winter" as const, day: season.winter },
@@ -42,25 +47,22 @@ const Reminders = ({
         <button
           type="button"
           role="tab"
+          id="reminder-tab-email"
+          aria-selected={tab === "email"}
+          aria-controls="reminder-panel-email"
+          onClick={() => setTab("email")}
+        >
+          Email
+        </button>
+        <button
+          type="button"
+          role="tab"
           id="reminder-tab-calendar"
           aria-selected={tab === "calendar"}
           aria-controls="reminder-panel-calendar"
           onClick={() => setTab("calendar")}
         >
           Calendar
-        </button>
-        <button
-          type="button"
-          role="tab"
-          id="reminder-tab-email"
-          aria-selected={tab === "email"}
-          aria-controls="reminder-panel-email"
-          onClick={() => {
-            setTab("email");
-            trackEvent("email_reminder_open", { city_id: cityId, province });
-          }}
-        >
-          Email
         </button>
       </div>
       {tab === "calendar" ? (
