@@ -43,9 +43,6 @@ const Home = () => {
   return (
     <section className="hero landing">
       <h1>When do you swap your tires?</h1>
-      <p className="lede">
-        Two dates for your town, worked out from the weather stations around it.
-      </p>
       <SearchBox variant="hero" onPick={open} />
       <div className="quick-picks">
         {QUICK_PICKS.map(({ name, query }) => (
