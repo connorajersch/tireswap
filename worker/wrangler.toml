@@ -2,6 +2,7 @@ name = "tireswap-reminders"
 main = "src/index.js"
 compatibility_date = "2026-12-21"
 workers_dev = true
+preview_urls = false
 
 routes = [
   { pattern = "api.tireswap.app", custom_domain = true }
