@@ -4,6 +4,8 @@ updates:
     directory: /frontend
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     ignore:
       # typescript-eslint 8.x supports TypeScript <6.1; TS 7 is the native port.
       - dependency-name: "typescript"
@@ -19,13 +21,19 @@ updates:
     directory: /worker
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
 
   - package-ecosystem: cargo
     directory: /backend
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
