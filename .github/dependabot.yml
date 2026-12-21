@@ -11,6 +11,9 @@ updates:
       # eslint-plugin-react 7.37.5 supports ESLint up to 9.x.
       - dependency-name: "eslint"
         update-types: ["version-update:semver-major"]
+      # @eslint/js must track the ESLint major.
+      - dependency-name: "@eslint/js"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: npm
     directory: /worker
