@@ -2,6 +2,7 @@ const DEFAULT_ALLOWED_ORIGINS = [
   "https://tireswap.app",
   "https://www.tireswap.app",
 ];
+const DEFAULT_TURNSTILE_HOSTNAMES = ["tireswap.app", "www.tireswap.app"];
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -226,7 +227,11 @@ async function verifyTurnstile({ env, fetchImpl, token, ip }) {
       return false;
     }
     const data = await response.json().catch(() => null);
-    return Boolean(data && data.success === true);
+    if (!data || data.success !== true) {
+      return false;
+    }
+    const allowedHostnames = parseTurnstileHostnames(env.TURNSTILE_HOSTNAMES);
+    return allowedHostnames.includes(normalizeHostname(data.hostname));
   } catch (error) {
     console.error(
       "turnstile_verify_failed",
@@ -272,6 +277,23 @@ function parseOrigins(value) {
     .split(",")
     .map((origin) => origin.trim())
     .filter(Boolean);
+}
+
+function parseTurnstileHostnames(value) {
+  if (typeof value !== "string" || value.trim() === "") {
+    return DEFAULT_TURNSTILE_HOSTNAMES;
+  }
+  return value
+    .split(",")
+    .map((hostname) => normalizeHostname(hostname))
+    .filter(Boolean);
+}
+
+function normalizeHostname(value) {
+  if (typeof value !== "string") {
+    return "";
+  }
+  return value.trim().toLowerCase().replace(/\.+$/, "");
 }
 
 function parseContentLength(value) {
