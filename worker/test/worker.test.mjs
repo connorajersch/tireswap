@@ -340,6 +340,92 @@ test("in-memory fallback rate limit rejects after the limit without the binding"
   assert.equal(blockedFetch.calls.length, 0);
 });
 
+test("rate limit keys normalize IPv6 clients to their /64 prefix and leave IPv4 alone", async () => {
+  const keys = [];
+  const limiter = {
+    async limit({ key }) {
+      keys.push(key);
+      return { success: true };
+    },
+  };
+  const rateLimitEnv = {
+    ...env,
+    DISABLE_RATE_LIMIT: "",
+    RATE_LIMITER: limiter,
+  };
+  const addresses = [
+    "2001:db8:abcd:1::10",
+    "2001:0db8:ABCD:0001:ffff:ffff:ffff:ffff",
+    "2001:db8:abcd:2::10",
+    "::ffff:198.51.100.7",
+    "198.51.100.20",
+    "198.51.100.21",
+  ];
+  for (const ip of addresses) {
+    const response = await handleRequest(
+      makeRequest(validBody, { headers: { "CF-Connecting-IP": ip } }),
+      rateLimitEnv,
+      mockFetch([{ status: 201, body: { status: "pending" } }]),
+    );
+    assert.equal(response.status, 200);
+  }
+  assert.deepEqual(keys, [
+    "2001:db8:abcd:1::/64",
+    "2001:db8:abcd:1::/64",
+    "2001:db8:abcd:2::/64",
+    "198.51.100.7",
+    "198.51.100.20",
+    "198.51.100.21",
+  ]);
+});
+
+test("IPv6 addresses in the same /64 share one in-memory rate limit bucket", async () => {
+  const rateLimitEnv = { ...env, DISABLE_RATE_LIMIT: "" };
+  const addresses = [
+    "2001:db8:8440:1::1",
+    "2001:db8:8440:1::2",
+    "2001:db8:8440:1:abcd::3",
+  ];
+  for (let i = 0; i < 10; i += 1) {
+    const response = await handleRequest(
+      makeRequest(validBody, {
+        headers: { "CF-Connecting-IP": addresses[i % addresses.length] },
+      }),
+      rateLimitEnv,
+      mockFetch([{ status: 201, body: { status: "pending" } }]),
+    );
+    assert.equal(response.status, 200);
+  }
+
+  const blocked = await handleRequest(
+    makeRequest(validBody, {
+      headers: { "CF-Connecting-IP": "2001:db8:8440:1::99" },
+    }),
+    rateLimitEnv,
+    mockFetch([]),
+  );
+  assert.equal(blocked.status, 429);
+  assert.equal((await blocked.json()).error, "rate_limited");
+
+  const otherPrefix = await handleRequest(
+    makeRequest(validBody, {
+      headers: { "CF-Connecting-IP": "2001:db8:8440:2::1" },
+    }),
+    rateLimitEnv,
+    mockFetch([{ status: 201, body: { status: "pending" } }]),
+  );
+  assert.equal(otherPrefix.status, 200);
+});
+
+test("IPv4 rate limit buckets are unaffected and remain per full address", () => {
+  const now = 1_800_000_000_000;
+  for (let i = 0; i < 10; i += 1) {
+    assert.equal(memoryRateLimited("198.51.100.40", now), false);
+  }
+  assert.equal(memoryRateLimited("198.51.100.40", now), true);
+  assert.equal(memoryRateLimited("198.51.100.41", now), false);
+});
+
 test("rejects an invalid email before calling EmailOctopus", async () => {
   const fetchImpl = mockFetch([]);
   const response = await handleRequest(makeRequest({ ...validBody, email: "nope" }), env, fetchImpl);
