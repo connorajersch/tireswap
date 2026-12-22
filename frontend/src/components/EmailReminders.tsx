@@ -23,6 +23,7 @@ type TurnstileRenderOptions = {
   "expired-callback": () => void;
   "error-callback": () => void;
   theme?: "auto" | "light" | "dark";
+  appearance?: "always" | "execute" | "interaction-only";
 };
 
 type TurnstileApi = {
@@ -93,6 +94,7 @@ const EmailReminders = ({
   const [result, setResult] = useState<Result | null>(null);
   const widgetContainerRef = useRef<HTMLDivElement | null>(null);
   const widgetIdRef = useRef<string | null>(null);
+  const checkFailedRef = useRef(false);
 
   const springDate = isoDate(springDay, now);
   const fallDate = isoDate(fallDay, now);
@@ -111,9 +113,17 @@ const EmailReminders = ({
         }
         widgetIdRef.current = turnstile.render(widgetContainerRef.current, {
           sitekey: TURNSTILE_SITE_KEY,
-          callback: (token) => setTurnstileToken(token),
+          // Most visitors pass without a click, so the box only shows when it needs one.
+          appearance: "interaction-only",
+          callback: (token) => {
+            checkFailedRef.current = false;
+            setTurnstileToken(token);
+          },
           "expired-callback": () => setTurnstileToken(""),
-          "error-callback": () => setTurnstileToken(""),
+          "error-callback": () => {
+            checkFailedRef.current = true;
+            setTurnstileToken("");
+          },
         });
       })
       .catch(() => {
@@ -152,7 +162,12 @@ const EmailReminders = ({
       return;
     }
     if (TURNSTILE_SITE_KEY && !turnstileToken) {
-      setResult({ kind: "error", message: "Please complete the verification check." });
+      setResult({
+        kind: "error",
+        message: checkFailedRef.current
+          ? "The verification check failed. Please refresh and try again."
+          : "Please wait for the verification check to finish, then try again.",
+      });
       return;
     }
 
@@ -324,19 +339,21 @@ const EmailReminders = ({
           </label>
         </div>
 
-        {TURNSTILE_SITE_KEY ? (
-          <div className="email-turnstile" ref={widgetContainerRef} />
-        ) : null}
+        <div className="email-actions">
+          {TURNSTILE_SITE_KEY ? (
+            <div className="email-turnstile" ref={widgetContainerRef} />
+          ) : null}
 
-        {result?.kind === "error" && (
-          <p className="email-error" role="alert">
-            {result.message}
-          </p>
-        )}
+          {result?.kind === "error" && (
+            <p className="email-error" role="alert">
+              {result.message}
+            </p>
+          )}
 
-        <button type="submit" className="email-submit" disabled={submitting}>
-          {submitting ? "Sending..." : "Email me these dates"}
-        </button>
+          <button type="submit" className="email-submit" disabled={submitting}>
+            {submitting ? "Sending..." : "Email me these dates"}
+          </button>
+        </div>
       </form>
     </div>
   );

@@ -564,10 +564,12 @@ button:disabled {
   z-index: 5;
   inset: auto 0 102px;
   width: min(540px, calc(100% - 32px));
-  max-height: calc(100% - 210px);
+  max-height: calc(100% - 198px);
   margin-inline: auto;
-  padding: 22px 24px 24px;
+  padding: 20px 24px;
   overflow-y: auto;
+  /* Keeps a focused field clear of the pinned .email-actions at its tallest. */
+  scroll-padding-bottom: 165px;
   overscroll-behavior: contain;
   background: #ffffff;
   text-align: left;
@@ -645,7 +647,7 @@ button:disabled {
 
 .reminder-tabs {
   display: inline-flex;
-  margin: 14px 0 18px;
+  margin: 12px 0 14px;
   border: 3px solid var(--ink);
 }
 
@@ -677,7 +679,30 @@ button:disabled {
 .email-reminders form {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
+}
+
+/* Pinned to the bottom of the popup, so the button shows without scrolling. */
+.email-actions {
+  position: sticky;
+  bottom: -20px;
+  margin: -4px -24px -20px;
+  padding: 4px 24px 20px;
+  background: #ffffff;
+}
+
+/* Fades out the fields that scroll underneath. */
+.email-actions::before {
+  content: "";
+  position: absolute;
+  inset: -16px 0 auto;
+  height: 16px;
+  background: linear-gradient(transparent, #ffffff);
+  pointer-events: none;
+}
+
+.email-actions .email-error {
+  margin-bottom: 10px;
 }
 
 .email-field {
@@ -1667,6 +1692,14 @@ button:disabled {
 
   .swap-actions {
     gap: 8px;
+  }
+
+  .reminders {
+    max-height: calc(100% - 210px);
+  }
+
+  .reminders h2 {
+    font-size: 20px;
   }
 
   .swap-actions button {
