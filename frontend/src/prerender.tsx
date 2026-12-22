@@ -1,7 +1,7 @@
 // This file never runs in the browser, so fast refresh does not apply.
 /* eslint-disable react-refresh/only-export-components */
 /**
- * Build-time only: renders the city and province pages to HTML so search engines (and
+ * Build-time only: renders the homepage, city and province pages to HTML so search engines (and
  * anyone waiting on JavaScript) get real content. scripts/postbuild.mjs bundles this for
  * Node and writes the files. In the browser the app takes over and replaces the markup.
  */
@@ -11,9 +11,11 @@ import { StaticRouter } from "react-router-dom";
 import { toSearchLocation } from "./api/staticClient";
 import type { IndexEntry, OptimalDatesResponse } from "./api/types";
 import AppFooter from "./components/AppFooter";
+import HomeHero from "./components/HomeHero";
 import ProvinceCities from "./components/ProvinceCities";
 import WhyTheseDates from "./components/WhyTheseDates";
 import {
+  HOME_TITLE,
   SITE_ORIGIN,
   cityPath,
   nearbyCities,
@@ -49,6 +51,20 @@ const Shell = ({ className, children }: { className: string; children: ReactNode
     <AppFooter />
   </div>
 );
+
+const ignore = () => undefined;
+
+const homePage: Page = {
+  path: "/",
+  title: HOME_TITLE,
+  description:
+    "When to swap your winter and summer tires, worked out from the weather stations around your town in Canada.",
+  body: (
+    <Shell className="page-landing">
+      <HomeHero onPick={ignore} onQuickPick={ignore} />
+    </Shell>
+  ),
+};
 
 const cityPage = (
   entries: IndexEntry[],
@@ -97,7 +113,7 @@ export const buildPages = (
   entries: IndexEntry[],
   readResult: (id: string) => OptimalDatesResponse,
 ): Page[] => {
-  const pages: Page[] = [];
+  const pages: Page[] = [homePage];
   const seen = new Map<string, string>();
   const provinces = new Set<string>();
 
@@ -192,8 +208,8 @@ export const renderPage = (template: string, page: Page): string => {
 };
 
 export const renderSitemap = (pages: Page[]): string => {
-  const urls = ["/", ...pages.map((page) => page.path)]
-    .map((path) => `  <url><loc>${pageUrl(path)}</loc></url>`)
+  const urls = pages
+    .map((page) => `  <url><loc>${pageUrl(page.path)}</loc></url>`)
     .join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`;
 };

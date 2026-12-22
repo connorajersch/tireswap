@@ -45,10 +45,24 @@ const result: OptimalDatesResponse = {
 
 describe("prerendered pages", () => {
   const pages = buildPages([windsor], () => result);
-  const html = renderPage(TEMPLATE, pages[0]!);
+  const [home, city] = pages;
+  const html = renderPage(TEMPLATE, city!);
 
-  it("writes a city page and its province page", () => {
-    expect(pages.map((page) => page.path)).toEqual(["/on/windsor/", "/on/"]);
+  it("writes the homepage, a city page and its province page", () => {
+    expect(pages.map((page) => page.path)).toEqual(["/", "/on/windsor/", "/on/"]);
+  });
+
+  it("puts the headline, search box and city links in the homepage HTML", () => {
+    const homeHtml = renderPage(TEMPLATE, home!);
+    expect(homeHtml).toContain(
+      "<title>When to Change Your Winter Tires in Canada | TireSwap</title>",
+    );
+    expect(homeHtml).toContain('<link rel="canonical" href="https://tireswap.app/"/>');
+    expect(homeHtml).toContain("<h1>When do you swap your tires?</h1>");
+    expect(homeHtml).toContain('role="search"');
+    expect(homeHtml).toContain('href="/on/toronto/"');
+    expect(homeHtml).not.toContain('id="city-data"');
+    expect(homeHtml).not.toContain("style=");
   });
 
   it("puts the city, its dates and its address in the HTML", () => {

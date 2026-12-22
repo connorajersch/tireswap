@@ -1,7 +1,8 @@
 // Finishes the static site after `vite build`:
-// 1. Copies index.html to 404.html. The host serves it for unknown paths, where the app
-//    sends the visitor home. Real app routes are listed in public/_redirects.
-// 2. Writes the city and province pages plus sitemap.xml from public/data
+// 1. Copies the empty index.html to 404.html and app.html. The host serves 404.html for
+//    unknown paths, where the app sends the visitor home, and app.html for the app
+//    routes listed in public/_redirects.
+// 2. Writes the homepage, city and province pages plus sitemap.xml from public/data
 //    (see src/prerender.tsx). Skipped when the data bundle has not been generated.
 import {
   copyFileSync,
@@ -26,9 +27,10 @@ if (!existsSync(indexFile)) {
   process.exit(1);
 }
 copyFileSync(indexFile, join(distDir, "404.html"));
+copyFileSync(indexFile, join(distDir, "app.html"));
 
 if (!existsSync(join(dataDir, "locations.json"))) {
-  console.warn("postbuild: no data/locations.json, skipping the city pages");
+  console.warn("postbuild: no data/locations.json, skipping the prerendered pages");
   process.exit(0);
 }
 
@@ -60,7 +62,7 @@ try {
     writeFileSync(join(dir, "index.html"), renderPage(template, page));
   }
   writeFileSync(join(distDir, "sitemap.xml"), renderSitemap(pages));
-  console.log(`postbuild: wrote ${pages.length} city and province pages`);
+  console.log(`postbuild: wrote ${pages.length} pages`);
 } finally {
   rmSync(bundleDir, { recursive: true, force: true });
 }
