@@ -1,10 +1,11 @@
-# App routes that have no HTML file. Status 200 serves the app at the same address.
+# App routes that have no HTML file. Status 200 serves app.html (the app without any
+# page content) at the same address. index.html holds the homepage's own content.
 # Add new routes from src/App.tsx here, or they load with a 404 status.
-/results / 200
-/results/ / 200
-/explore / 200
-/explore/ / 200
-/privacy / 200
-/privacy/ / 200
-/update / 200
-/update/ / 200
+/results /app 200
+/results/ /app 200
+/explore /app 200
+/explore/ /app 200
+/privacy /app 200
+/privacy/ /app 200
+/update /app 200
+/update/ /app 200

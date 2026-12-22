@@ -5,3 +5,6 @@
   X-Robots-Tag: noindex
 /update*
   X-Robots-Tag: noindex
+# The empty page behind the routes in _redirects.
+/app
+  X-Robots-Tag: noindex

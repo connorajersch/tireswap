@@ -29,7 +29,7 @@ VITE_API_TOKEN=replace-me
 - `VITE_DATA_MODE` - `api` calls the Rust backend; `static` reads the precomputed JSON bundle from `public/data/` (see the root README). Defaults to `api` when `VITE_API_BASE_URL` is set, otherwise `static`.
 - `VITE_BASE_PATH` - URL base for the build, for hosting under a subpath. Defaults to `/`.
 
-In static mode no token or backend is needed: search runs against `data/locations.json` in the browser and results are fetched from `data/r/<id>.json`. Generate the bundle with `make static-data` from the repository root. `npm run build` also copies `index.html` to `404.html` for addresses that do not exist. App routes without a file of their own, such as `/results`, are listed in `public/_redirects`; add new routes there too.
+In static mode no token or backend is needed: search runs against `data/locations.json` in the browser and results are fetched from `data/r/<id>.json`. Generate the bundle with `make static-data` from the repository root. `npm run build` also copies the empty `index.html` to `404.html`, for addresses that do not exist, and to `app.html`, for app routes without a file of their own, such as `/results`. Those routes are listed in `public/_redirects`; add new routes there too.
 
 ## Analytics and privacy
 
@@ -58,7 +58,7 @@ The public policy lives at `/privacy` and is linked from the sitewide footer, wi
 `/results` has one address per search, so `public/_headers` marks it `noindex` and search engines skip it. Cities with at least 25,000 people (197 of them) get a real page instead, such as `/on/windsor/`, plus one page per province that lists them.
 
 - `src/lib/cityPages.ts` decides which cities qualify (`CITY_PAGE_MIN_POPULATION`) and what their addresses are. The app and the build both use it.
-- After `vite build`, `scripts/postbuild.mjs` runs `src/prerender.tsx` to write the HTML files and `sitemap.xml`. It skips this step when `public/data/` is missing.
+- After `vite build`, `scripts/postbuild.mjs` runs `src/prerender.tsx` to write the homepage, city and province HTML files and `sitemap.xml`. It skips this step when `public/data/` is missing.
 - Each city page carries its own data as JSON, so the app starts without fetching anything. The app replaces the prerendered markup once it loads.
 
 ## How the UI fits together
