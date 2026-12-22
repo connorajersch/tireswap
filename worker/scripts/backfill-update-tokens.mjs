@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Backfills the UpdateToken custom field for existing subscribers so reminder
-// emails can link to https://tireswap.app/update?token={{UpdateToken}}.
+// emails can link to https://tireswap.app/update#token={{UpdateToken}}.
 //
 // Required environment variables (same values as the Worker):
 //   EMAILOCTOPUS_API_KEY

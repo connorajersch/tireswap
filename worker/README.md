@@ -39,9 +39,9 @@ Cloudflare Worker that accepts email reminder signups from `tireswap.app` and cr
    ```
 
    Generate `UPDATE_TOKEN_SECRET` with something like `openssl rand -base64 48` and keep
-   it stable: it signs the email-bound tokens used by the `/update` page. Changing it
-   invalidates existing update links (they can be reissued by re-running the backfill
-   script).
+   it stable: it signs the email-bound contact-id tokens used by the `/update` page.
+   Changing it invalidates existing update links (they can be reissued by re-running the
+   backfill script).
 
    The Worker will look up the list named `TireSwap reminders` automatically. If you
    want to pin a specific list ID, also run:
@@ -55,7 +55,7 @@ Cloudflare Worker that accepts email reminder signups from `tireswap.app` and cr
 5. Add a text custom field named `UpdateToken` (merge tag `UpdateToken`) to the TireSwap
    reminders list in EmailOctopus before deploying. New signups store a signed update
    token in it, and reminder templates link to
-   `https://tireswap.app/update?token={{UpdateToken}}`. For contacts created before this
+   `https://tireswap.app/update#token={{UpdateToken}}`. For contacts created before this
    field existed, backfill tokens once:
 
    ```bash
@@ -136,13 +136,21 @@ Responses:
   `forbidden_origin` (403), `not_configured` (500), and `email_service_unavailable` (502).
 
 Existing subscribers who want to change their reminder city or dates use the signed
-update link included in reminder emails (`https://tireswap.app/update?token=...`, backed
-by the `UpdateToken` contact field). The link encodes the subscriber's email with an
-HMAC-SHA256 signature keyed by `UPDATE_TOKEN_SECRET`, so it is unforgeable without the
-secret and never exposes a way to edit another address. The `/update` page loads the
-current fields and saves only `City`, `Province`, `SpringDate`, and `FallDate`; it never
-changes the contact status, so it cannot resubscribe an unsubscribed address or trigger a
-re-confirmation loop. Public `/subscribe` remains non-mutating for existing contacts.
+update link included in reminder emails (`https://tireswap.app/update#token=...`, backed
+by the `UpdateToken` contact field). The link puts the token in the URL fragment so it is
+not sent to servers or analytics, and the `/update` page reads it from `location.hash`,
+then removes the fragment with `history.replaceState`. Tokens are
+`v2.<contactId>.<base64url(HMAC-SHA256(contactId))>`, where `contactId` is the
+EmailOctopus contact id (lowercase hex MD5 of the normalized email address). The token
+does not contain the email address; the Worker looks the contact up by id and reads
+`email_address` from the response, confirming it matches the id before returning it or
+updating the contact. The HMAC is keyed by `UPDATE_TOKEN_SECRET`, so the link is
+unforgeable without the secret and never exposes a way to edit another address. Legacy
+`v1` tokens that embedded the email are rejected as `invalid_token`. The `/update` page
+loads the current fields and saves only `City`, `Province`, `SpringDate`, and `FallDate`;
+it never changes the contact status, so it cannot resubscribe an unsubscribed address or
+trigger a re-confirmation loop. Public `/subscribe` remains non-mutating for existing
+contacts.
 
 `POST /update/lookup` accepts `{"token": "..."}` and returns the subscriber's current
 `email`, `city`, `province`, `cityId` (matched against the allowlist, or null),

@@ -1,9 +1,10 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { getOptimalDates, type SearchLocation } from "../api/client";
 import SearchBox from "../components/SearchBox";
 import { isoDate, parseDay } from "../lib/dates";
 import { shortCityName } from "../lib/place";
+import { parseUpdateToken } from "../lib/updateToken";
 
 const REMINDERS_ENDPOINT =
   import.meta.env.VITE_REMINDERS_ENDPOINT || "https://api.tireswap.app/subscribe";
@@ -39,8 +40,9 @@ const linkErrorMessage = (error?: string): string => {
 };
 
 const Update = () => {
-  const [params] = useSearchParams();
-  const token = params.get("token") ?? "";
+  const [token] = useState(() =>
+    typeof window === "undefined" ? "" : parseUpdateToken(window.location.hash),
+  );
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [subscriber, setSubscriber] = useState<Subscriber | null>(null);
@@ -56,6 +58,17 @@ const Update = () => {
 
   useEffect(() => {
     document.title = "Update reminders | TireSwap";
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.location.hash) {
+      return;
+    }
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${window.location.pathname}${window.location.search}`,
+    );
   }, []);
 
   useEffect(() => {

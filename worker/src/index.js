@@ -265,8 +265,8 @@ async function handleUpdateRequest({ request, env, fetchImpl, input, cors, save 
     }
   }
 
-  const email = await verifyUpdateToken(token, env.UPDATE_TOKEN_SECRET);
-  if (!email) {
+  const contactId = await verifyUpdateToken(token, env.UPDATE_TOKEN_SECRET);
+  if (!contactId) {
     return json({ error: "invalid_token" }, 400, cors);
   }
 
@@ -296,7 +296,7 @@ async function handleUpdateRequest({ request, env, fetchImpl, input, cors, save 
     const result = await updateContactWithEmailOctopus({
       env,
       fetchImpl,
-      email,
+      contactId,
       update,
     });
     if (result.error) {
@@ -312,7 +312,7 @@ async function handleUpdateRequest({ request, env, fetchImpl, input, cors, save 
   }
 }
 
-async function updateContactWithEmailOctopus({ env, fetchImpl, email, update }) {
+async function updateContactWithEmailOctopus({ env, fetchImpl, contactId, update }) {
   const base = (env.EMAILOCTOPUS_API_BASE || "https://api.emailoctopus.com").replace(
     /\/+$/,
     "",
@@ -323,7 +323,6 @@ async function updateContactWithEmailOctopus({ env, fetchImpl, email, update }) 
     Accept: "application/json",
   };
   const listId = encodeURIComponent(await resolveListId(env, fetchImpl, base, headers));
-  const contactId = md5Hex(email);
 
   const contactRes = await fetchImpl(`${base}/lists/${listId}/contacts/${contactId}`, {
     method: "GET",
@@ -341,6 +340,13 @@ async function updateContactWithEmailOctopus({ env, fetchImpl, email, update }) 
   }
   if (contact.status !== "subscribed") {
     return { error: "not_subscribed", status: 409 };
+  }
+  // The token only carries the contact id, so read the email back from the
+  // contact and confirm it matches the id bound into the token before trusting
+  // it for lookup output or updates.
+  const email = normalizeEmail(contact.email_address);
+  if (!isValidEmail(email) || md5Hex(email) !== contactId) {
+    throw new Error("get_contact_email_mismatch");
   }
 
   if (!update) {
