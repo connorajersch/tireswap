@@ -38,7 +38,7 @@ Analytics is Umami Cloud, loaded only in production builds for `tireswap.app`:
 - `VITE_UMAMI_WEBSITE_ID` - optional override for the public Umami website ID. `src/lib/analytics.ts` defaults to the `tireswap.app` property ID.
 - `VITE_ANALYTICS_DOMAIN` - domain allowlist, defaults to `tireswap.app`.
 
-The tracker uses `data-exclude-search="true"` so query strings never reach analytics. Results URLs contain postal codes and coordinates; those are kept out of analytics. City page addresses do show up as pageviews and name the city.
+The tracker uses `data-exclude-search="true"` so query strings never reach analytics. Results URLs contain coordinates, and older ones a postal code; those are kept out of analytics. City page addresses do show up as pageviews and name the city.
 
 Events:
 

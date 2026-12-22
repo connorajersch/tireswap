@@ -243,7 +243,7 @@ If an error occurs, the API returns an error response:
 
 ### Search For City Or Canadian Postal Code
 
-Resolve a city name or Canadian postal code to coordinates and basic location metadata by matching against the GeoNames index in `backend/data/locations.csv` (the same file the static build uses). No external geocoding service is called.
+Resolve a city name or Canadian postal code to coordinates and basic location metadata by matching against the GeoNames index in `backend/data/locations.csv` and `backend/data/postal_towns.csv` (the same files the static build uses). No external geocoding service is called.
 
 **Endpoint:** `GET /api/search`
 
@@ -251,7 +251,7 @@ Resolve a city name or Canadian postal code to coordinates and basic location me
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `query` | string | Yes | - | City name, `City, PROVINCE`, or Canadian postal code (e.g., `Toronto`, `Montreal, QC`, `M5V 2T6`) |
+| `query` | string | Yes | - | City name, `City, PROVINCE`, or Canadian postal code, full or at least the first three characters (e.g., `Toronto`, `Montreal, QC`, `M5V 2T6`, `N0R`) |
 
 **Response:**
 
@@ -275,11 +275,11 @@ Resolve a city name or Canadian postal code to coordinates and basic location me
 **Response Fields:**
 
 - `query`: The original query string
-- `normalized_query`: Query form used for matching (folded lowercase city name, or the 3-character FSA for postal codes)
-- `results`: Matching locations (up to 10 cities, ranked by match quality then population; postal codes return their FSA entry)
-- `city`: City name, or the FSA area description for postal codes
+- `normalized_query`: Query form used for matching (folded lowercase city name, or the postal code in capitals without spaces)
+- `results`: Matching locations (up to 10 cities, ranked by match quality then population; postal codes return the towns they belong to, best match first)
+- `city`: City name, or the area description where a postal area has no listed town nearby
 - `province`: Two-letter province or territory code
-- `postal_code`: FSA for postal matches; omitted for cities
+- `postal_code`: First three characters, only on those postal area entries; omitted for cities
 - `lat`: Latitude
 - `lon`: Longitude
 - `source`: Always `geonames`

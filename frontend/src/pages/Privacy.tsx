@@ -51,8 +51,9 @@ const Privacy = () => {
             >
               GitHub&apos;s Privacy Statement
             </a>
-            . Results links include the postal code you searched, so GitHub&apos;s server
-            logs may record it. Keep that in mind when sharing a results link.
+            . Page addresses name your town, not the postal code you typed. Results links
+            made before December 22, 2026 may still include a postal code, which
+            GitHub&apos;s server logs may record.
           </p>
           <p>
             Cloudflare provides DNS and email routing for tireswap.app and runs the Worker

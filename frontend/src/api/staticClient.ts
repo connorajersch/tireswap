@@ -7,6 +7,7 @@ import {
   type SearchLocation,
 } from "./types";
 import { cityPath } from "../lib/cityPages";
+import { type PostalTowns, normalizePostal, postalTownIds } from "../lib/postal";
 
 type LocationIndex = {
   version: number;
@@ -15,10 +16,6 @@ type LocationIndex = {
 
 const DATA_BASE = `${import.meta.env.BASE_URL}data`;
 const MAX_RESULTS = 10;
-
-// Same postal-code character rules the backend enforces.
-const POSTAL_FIRST = "ABCEGHJKLMNPRSTVXY";
-const POSTAL_OTHER = "ABCEGHJKLMNPRSTVWXYZ";
 
 const PROVINCE_NAMES: Record<string, string> = {
   AB: "alberta",
@@ -66,6 +63,26 @@ export const loadIndex = (): Promise<IndexEntry[]> => {
   return indexPromise;
 };
 
+let postalPromise: Promise<PostalTowns> | null = null;
+
+/** Towns by postal code, fetched the first time someone types one. */
+const loadPostalTowns = (): Promise<PostalTowns> => {
+  if (!postalPromise) {
+    postalPromise = fetch(`${DATA_BASE}/postal.json`)
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new ApiError("Failed to load postal codes", response.status);
+        }
+        return ((await response.json()) as { codes: PostalTowns }).codes;
+      })
+      .catch((error: unknown) => {
+        postalPromise = null;
+        throw error;
+      });
+  }
+  return postalPromise;
+};
+
 let mapPromise: Promise<MapData> | null = null;
 
 /** The Explore Canada tiles, fetched once per visit. */
@@ -84,31 +101,6 @@ export const loadMap = (): Promise<MapData> => {
       });
   }
   return mapPromise;
-};
-
-/** Normalize an FSA (3 chars) or full Canadian postal code (6 chars) to its FSA. */
-const normalizePostal = (raw: string): string | null => {
-  const compact = raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (compact.length !== 3 && compact.length !== 6) {
-    return null;
-  }
-  if (
-    !POSTAL_FIRST.includes(compact[0] ?? "") ||
-    !/[0-9]/.test(compact[1] ?? "") ||
-    !POSTAL_OTHER.includes(compact[2] ?? "")
-  ) {
-    return null;
-  }
-  if (compact.length === 6) {
-    if (
-      !/[0-9]/.test(compact[3] ?? "") ||
-      !POSTAL_OTHER.includes(compact[4] ?? "") ||
-      !/[0-9]/.test(compact[5] ?? "")
-    ) {
-      return null;
-    }
-  }
-  return compact.slice(0, 3);
 };
 
 const provinceCode = (value: string): string | null => {
@@ -215,17 +207,16 @@ export const searchLocationsStatic = async (
 
   const locations = await loadIndex();
 
-  const fsa = normalizePostal(trimmed);
-  if (fsa) {
-    const match = locations.find((entry) => entry.postal_code === fsa);
-    if (!match) {
+  const postalCode = normalizePostal(trimmed);
+  if (postalCode) {
+    const results = postalTownIds(await loadPostalTowns(), postalCode)
+      .flatMap((id) => locations.find((entry) => entry.id === id) ?? [])
+      .slice(0, MAX_RESULTS)
+      .map(toSearchLocation);
+    if (results.length === 0) {
       throw new ApiError("No results found for query", 404);
     }
-    return {
-      query,
-      normalized_query: fsa,
-      results: [toSearchLocation(match)],
-    };
+    return { query, normalized_query: postalCode, results };
   }
 
   const { name, province } = parseCityQuery(trimmed);

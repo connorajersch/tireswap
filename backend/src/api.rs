@@ -13,7 +13,7 @@ use tower_http::cors::{Any, CorsLayer};
 use crate::analyzer::{Analyzer, Recommendation};
 use crate::auth::{RateLimiter, require_api_token};
 use crate::db::Database;
-use crate::precompute::LocationInput;
+use crate::precompute::{LocationInput, PostalTowns};
 use crate::search::{self, SearchError};
 
 /// Application state shared across all handlers
@@ -22,6 +22,8 @@ pub struct AppState {
     pub db: Arc<Database>,
     /// GeoNames locations (`--locations`) searched by `GET /api/search`.
     pub locations: Arc<Vec<LocationInput>>,
+    /// Towns for each postal code (`--postal-towns`).
+    pub postal_towns: Arc<PostalTowns>,
     /// Per-token rate limit buckets for the `/api/*` routes.
     pub rate_limiter: Arc<RateLimiter>,
 }
@@ -348,20 +350,22 @@ async fn get_search(
     State(state): State<AppState>,
     Query(query): Query<SearchQuery>,
 ) -> Result<Json<SearchResponse>, (StatusCode, Json<ErrorResponse>)> {
-    let outcome = search::search(&state.locations, &query.query).map_err(|err| match err {
-        SearchError::InvalidQuery(details) => error_response(
-            StatusCode::BAD_REQUEST,
-            "INVALID_QUERY",
-            "Invalid query parameters",
-            Some(details),
-        ),
-        SearchError::NoResults => error_response(
-            StatusCode::NOT_FOUND,
-            "NOT_FOUND",
-            "No results found for query",
-            Some("Try a different city or Canadian postal code".to_string()),
-        ),
-    })?;
+    let outcome = search::search(&state.locations, &state.postal_towns, &query.query).map_err(
+        |err| match err {
+            SearchError::InvalidQuery(details) => error_response(
+                StatusCode::BAD_REQUEST,
+                "INVALID_QUERY",
+                "Invalid query parameters",
+                Some(details),
+            ),
+            SearchError::NoResults => error_response(
+                StatusCode::NOT_FOUND,
+                "NOT_FOUND",
+                "No results found for query",
+                Some("Try a different city or Canadian postal code".to_string()),
+            ),
+        },
+    )?;
 
     let results = outcome
         .results

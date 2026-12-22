@@ -63,7 +63,7 @@ export const placeWithNearest = (base: Place, nearest: SearchLocation): Place =>
 };
 
 export const resultsPath = (place: Place): string => {
-  // Someone who searched a postal code keeps seeing it, so those stay on /results.
+  // Older /results links can carry a postal code, which a city page has no room for.
   if (place.path && !place.postalCode) {
     return place.path;
   }

@@ -31,6 +31,7 @@ impl TestApp {
         let app = create_router(AppState {
             db: db.clone(),
             locations: Arc::new(parse_locations(LOCATIONS_CSV).expect("locations fixture")),
+            postal_towns: Default::default(),
             rate_limiter: Arc::new(RateLimiter::new()),
         });
         Self { app, db }
