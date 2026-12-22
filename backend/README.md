@@ -167,7 +167,7 @@ cargo run -- --latitude 49.8951 --longitude=-97.1384 -n 10
 ```
 
 This will:
-1. Find the nearest weather stations to the specified coordinates
+1. Find the nearest weather stations to the specified coordinates (the elevation limit below does not apply here, because the command line has no elevation for the point)
 2. Analyze climate data from all stations (default: 5 stations)
 3. Calculate and display the average optimal tire change dates
 
@@ -259,7 +259,7 @@ Options:
 ## Database
 
 The tool creates a SQLite database file named `tireswap.db` in the backend directory. This file contains:
-- **stations**: Weather station information (ID, name, coordinates, last observation date)
+- **stations**: Weather station information (ID, name, coordinates, elevation, last observation date)
 - **yearly_data**: Per-station, per-year tire swap dates computed from daily observations (the source for the aggregates)
 - **year_fetches**: Which station-years have already been downloaded, and when
 - **data**: Latest recommendation aggregate per station (six-year average)
@@ -308,7 +308,7 @@ Handles all API communication with Environment Canada to fetch station lists and
 Manages SQLite database operations including schema initialization and CRUD operations for stations and climate data.
 
 ### `nearest`
-Implements efficient spatial search using KD-tree data structure to quickly find closest weather stations to any location.
+Implements efficient spatial search using KD-tree data structure to quickly find closest weather stations to any location. When the elevation of the location is known, stations more than 300 m above it are skipped and the next closest ones are used.
 
 ## Dependencies
 See [Cargo.toml](Cargo.toml) for the complete list.

@@ -283,6 +283,10 @@ impl<'a> Aggregator<'a> {
                 let lat_y = decode_station_coordinate(lat);
                 let dly_first_date = properties["DLY_FIRST_DATE"].as_str();
                 let dly_last_date = properties["DLY_LAST_DATE"].as_str();
+                // Sent as text ("1103.00").
+                let elevation_m = properties["ELEVATION"]
+                    .as_str()
+                    .and_then(|value| value.trim().parse().ok());
 
                 // Filter out inactive stations
                 if !Self::is_station_active(dly_last_date, today) {
@@ -305,6 +309,7 @@ impl<'a> Aggregator<'a> {
                     lat_y,
                     dly_first_date,
                     dly_last_date,
+                    elevation_m,
                 ) {
                     Ok(_) => {
                         stats.stations_inserted += 1;
@@ -897,7 +902,7 @@ mod tests {
     fn test_recompute_aggregates_excludes_outlier_year_and_stores_it() {
         let db = Database::new_in_memory().unwrap();
         db.initialize_schema().unwrap();
-        db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None)
+        db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None, None)
             .unwrap();
 
         // 2021 was a late-spring outlier at this station; the other five years cluster

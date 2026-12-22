@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import csv
 import io
+import math
 import os
 import sys
 import urllib.request
@@ -52,7 +53,19 @@ CITY_FEATURE_CODES = {"PPL", "PPLC", "PPLA", "PPLA2", "PPLA3", "PPLA4", "PPLS"}
 ALWAYS_KEEP_CODES = {"PPLC", "PPLA", "PPLA2", "PPLA3"}
 MIN_POPULATION = 1000
 
-OUT_HEADER = ["id", "city", "province", "postal_code", "lat", "lon", "population"]
+OUT_HEADER = [
+    "id",
+    "city",
+    "province",
+    "postal_code",
+    "lat",
+    "lon",
+    "population",
+    "elevation",
+]
+
+# The dump marks a missing terrain height with this value.
+MISSING_ELEVATION = -9999
 
 
 def download(url: str, dest: Path) -> Path:
@@ -77,6 +90,50 @@ def read_zip_member(path: Path, suffix: str) -> str:
             raise SystemExit(f"no member ending with {suffix!r} in {path}")
         name = max(names, key=lambda n: zf.getinfo(n).file_size)
         return zf.read(name).decode("utf-8")
+
+
+def parse_elevation(row: list[str]) -> int | None:
+    """Terrain height in metres (the dump's `dem` column), or None when missing."""
+    try:
+        elevation = int(row[16])
+    except (IndexError, ValueError):
+        return None
+    return None if elevation == MISSING_ELEVATION else elevation
+
+
+def add_fsa_elevations(cache: Path, fsas: list[dict]) -> None:
+    """Give each postal area the height of its nearest populated place.
+
+    The postal dataset has no heights of its own.
+    """
+    text = read_zip_member(download(DUMP_URL, cache / "ca_dump.zip"), "CA.txt")
+    places: dict[tuple[int, int], list[tuple[float, float, int]]] = {}
+    for line in text.splitlines():
+        row = line.split("\t")
+        if len(row) < 17 or row[6] != "P":
+            continue
+        elevation = parse_elevation(row)
+        if elevation is None:
+            continue
+        lat, lon = float(row[4]), float(row[5])
+        cell = (math.floor(lat), math.floor(lon))
+        places.setdefault(cell, []).append((lat, lon, elevation))
+
+    for fsa in fsas:
+        lat, lon = fsa["lat"], fsa["lon"]
+        shrink = math.cos(math.radians(lat))
+        nearby = [
+            place
+            for i in (-1, 0, 1)
+            for j in (-1, 0, 1)
+            for place in places.get((math.floor(lat) + i, math.floor(lon) + j), [])
+        ]
+        if nearby:
+            nearest = min(
+                nearby,
+                key=lambda p: (p[0] - lat) ** 2 + ((p[1] - lon) * shrink) ** 2,
+            )
+            fsa["elevation"] = nearest[2]
 
 
 def load_fsas(cache: Path) -> list[dict]:
@@ -105,6 +162,7 @@ def load_fsas(cache: Path) -> list[dict]:
             "lat": lat,
             "lon": lon,
             "population": 0,
+            "elevation": None,
         }
         if fsa in by_fsa:
             duplicates += 1
@@ -115,7 +173,9 @@ def load_fsas(cache: Path) -> list[dict]:
         else:
             by_fsa[fsa] = entry
     print(f"FSAs: {len(by_fsa)} unique, {duplicates} duplicate rows skipped")
-    return sorted(by_fsa.values(), key=lambda e: e["id"])
+    fsas = sorted(by_fsa.values(), key=lambda e: e["id"])
+    add_fsa_elevations(cache, fsas)
+    return fsas
 
 
 def load_cities(cache: Path) -> list[dict]:
@@ -149,6 +209,7 @@ def load_cities(cache: Path) -> list[dict]:
             "lat": lat,
             "lon": lon,
             "population": population,
+            "elevation": parse_elevation(row),
         }
         key = (name.casefold(), province)
         existing = best.get(key)

@@ -33,9 +33,9 @@ async fn optimal_dates_reports_excluded_outlier_years() {
     db.create_client_token("tests", &hash_token(TEST_TOKEN), 60)
         .unwrap();
 
-    db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None)
+    db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None, None)
         .unwrap();
-    db.insert_station(2, &"Station 2".to_string(), -79.5, 43.8, None, None)
+    db.insert_station(2, &"Station 2".to_string(), -79.5, 43.8, None, None, None)
         .unwrap();
 
     db.upsert_data(

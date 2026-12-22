@@ -85,16 +85,18 @@ impl<'a> Analyzer<'a> {
     /// # Arguments
     /// * `latitude` - Latitude of the location
     /// * `longitude` - Longitude of the location
+    /// * `elevation_m` - Height of the location, used to skip mountain stations far above it
     /// * `num_stations` - Number of nearest stations to consider (default: 5)
     pub fn analyze(
         &self,
         latitude: f64,
         longitude: f64,
+        elevation_m: Option<f64>,
         num_stations: usize,
     ) -> Result<Recommendation, Box<dyn std::error::Error>> {
         let nearest_stations = self
             .finder
-            .find_k_nearest(latitude, longitude, num_stations);
+            .find_k_nearest(latitude, longitude, elevation_m, num_stations);
 
         let mut summer_dates: Vec<(String, f64)> = Vec::new();
         let mut winter_dates: Vec<(String, f64)> = Vec::new();
@@ -431,9 +433,9 @@ mod tests {
         let db = Database::new_in_memory().unwrap();
         db.initialize_schema().unwrap();
 
-        db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None)
+        db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None, None)
             .unwrap();
-        db.insert_station(2, &"Station 2".to_string(), -79.5, 43.8, None, None)
+        db.insert_station(2, &"Station 2".to_string(), -79.5, 43.8, None, None, None)
             .unwrap();
 
         db.insert_data(1, 2023, Some("2023-04-15"), None)
@@ -442,7 +444,7 @@ mod tests {
             .unwrap();
 
         let analyzer = Analyzer::new(&db).unwrap();
-        let rec = analyzer.analyze(43.7, -79.4, 2).unwrap();
+        let rec = analyzer.analyze(43.7, -79.4, None, 2).unwrap();
 
         assert_eq!(rec.stations_analyzed, 2);
         assert_eq!(rec.summer_stations_with_data, 1);
@@ -454,7 +456,7 @@ mod tests {
         let db = Database::new_in_memory().unwrap();
         db.initialize_schema().unwrap();
 
-        db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None)
+        db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None, None)
             .unwrap();
 
         db.insert_data(1, 2020, Some("2020-04-01"), Some("2020-10-01"))
@@ -463,7 +465,7 @@ mod tests {
             .unwrap();
 
         let analyzer = Analyzer::new(&db).unwrap();
-        let rec = analyzer.analyze(43.7, -79.4, 1).unwrap();
+        let rec = analyzer.analyze(43.7, -79.4, None, 1).unwrap();
 
         assert_eq!(rec.switch_to_summer.as_deref(), Some("May 15"));
         assert_eq!(rec.switch_to_winter.as_deref(), Some("November 15"));
@@ -474,9 +476,9 @@ mod tests {
     fn test_analyze_weights_closer_stations_more() {
         let db = Database::new_in_memory().unwrap();
         db.initialize_schema().unwrap();
-        db.insert_station(1, &"Near".to_string(), -79.4, 43.7, None, None)
+        db.insert_station(1, &"Near".to_string(), -79.4, 43.7, None, None, None)
             .unwrap();
-        db.insert_station(2, &"Far".to_string(), -79.4, 44.6, None, None)
+        db.insert_station(2, &"Far".to_string(), -79.4, 44.6, None, None, None)
             .unwrap();
         db.upsert_data(1, 2026, Some("2023-05-01"), None, None)
             .unwrap();
@@ -484,7 +486,7 @@ mod tests {
             .unwrap();
 
         let analyzer = Analyzer::new(&db).unwrap();
-        let rec = analyzer.analyze(43.7, -79.4, 2).unwrap();
+        let rec = analyzer.analyze(43.7, -79.4, None, 2).unwrap();
 
         // Weights: near 1/25 = 0.04, far 1/(100.1+25) = 0.008. Equal weighting would
         // average May 1 and May 21 to May 11; weighting by distance lands on May 4.
@@ -495,9 +497,9 @@ mod tests {
     fn test_analyze_collapses_outliers_by_season_and_year() {
         let db = Database::new_in_memory().unwrap();
         db.initialize_schema().unwrap();
-        db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None)
+        db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None, None)
             .unwrap();
-        db.insert_station(2, &"Station 2".to_string(), -79.5, 43.8, None, None)
+        db.insert_station(2, &"Station 2".to_string(), -79.5, 43.8, None, None, None)
             .unwrap();
 
         db.upsert_data(
@@ -520,7 +522,7 @@ mod tests {
         .unwrap();
 
         let analyzer = Analyzer::new(&db).unwrap();
-        let rec = analyzer.analyze(43.7, -79.4, 2).unwrap();
+        let rec = analyzer.analyze(43.7, -79.4, None, 2).unwrap();
 
         assert_eq!(rec.outliers.len(), 2);
         // Summer 2021: flagged at both stations; the most extreme date/deviation wins.
@@ -553,7 +555,7 @@ mod tests {
         db.initialize_schema().unwrap();
         // Two stations at the same spot, so both weigh the same.
         for id in 1..=2 {
-            db.insert_station(id, &format!("Station {id}"), -79.4, 43.7, None, None)
+            db.insert_station(id, &format!("Station {id}"), -79.4, 43.7, None, None, None)
                 .unwrap();
             db.upsert_data(id, 2026, Some("2023-04-20"), Some("2023-11-05"), None)
                 .unwrap();
@@ -569,7 +571,7 @@ mod tests {
             .unwrap();
 
         let analyzer = Analyzer::new(&db).unwrap();
-        let rec = analyzer.analyze(43.7, -79.4, 2).unwrap();
+        let rec = analyzer.analyze(43.7, -79.4, None, 2).unwrap();
 
         assert_eq!(
             rec.years,

@@ -51,8 +51,15 @@ pub struct Station {
     pub name: String,
     pub lon_x: f64,
     pub lat_y: f64,
+    /// Metres above sea level, when the catalogue lists it.
+    pub elevation_m: Option<f64>,
     pub dly_first_date: Option<String>,
     pub dly_last_date: Option<String>,
+}
+
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    conn.prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?
+        .exists(params![table, column])
 }
 
 impl Database {
@@ -90,10 +97,17 @@ impl Database {
                 lon_x REAL NOT NULL,
                 lat_y REAL NOT NULL,
                 dly_first_date TEXT,
-                dly_last_date TEXT
+                dly_last_date TEXT,
+                elevation_m REAL
             )",
             [],
         )?;
+
+        // Databases created before the elevation filter lack this column. The next
+        // `--update-db` fills it in.
+        if !has_column(&conn, "stations", "elevation_m")? {
+            conn.execute("ALTER TABLE stations ADD COLUMN elevation_m REAL", [])?;
+        }
 
         conn.execute(
             "CREATE TABLE IF NOT EXISTS data (
@@ -109,16 +123,7 @@ impl Database {
         )?;
 
         // Databases created before outlier reporting lack the `outliers` column.
-        let data_columns: Vec<String> = {
-            let mut stmt = conn.prepare("PRAGMA table_info(data)")?;
-            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
-            let mut columns = Vec::new();
-            for row in rows {
-                columns.push(row?);
-            }
-            columns
-        };
-        if !data_columns.iter().any(|column| column == "outliers") {
+        if !has_column(&conn, "data", "outliers")? {
             conn.execute("ALTER TABLE data ADD COLUMN outliers TEXT", [])?;
         }
 
@@ -187,9 +192,11 @@ impl Database {
     /// * `lat_y` - Latitude
     /// * `dly_first_date` - First date of daily weather recordings
     /// * `dly_last_date` - Last date of daily weather recordings
+    /// * `elevation_m` - Metres above sea level
     ///
     /// # Returns
     /// * `Result<usize>` - Number of rows affected
+    #[allow(clippy::too_many_arguments)]
     pub fn insert_station(
         &self,
         id: i64,
@@ -198,11 +205,12 @@ impl Database {
         lat_y: f64,
         dly_first_date: Option<&str>,
         dly_last_date: Option<&str>,
+        elevation_m: Option<f64>,
     ) -> Result<usize> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT OR REPLACE INTO stations (id, name, lon_x, lat_y, dly_first_date, dly_last_date) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, name, lon_x, lat_y, dly_first_date, dly_last_date],
+            "INSERT OR REPLACE INTO stations (id, name, lon_x, lat_y, dly_first_date, dly_last_date, elevation_m) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, name, lon_x, lat_y, dly_first_date, dly_last_date, elevation_m],
         )
     }
 
@@ -377,7 +385,7 @@ impl Database {
     pub fn get_all_stations(&self) -> Result<Vec<Station>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, name, lon_x, lat_y, dly_first_date, dly_last_date FROM stations",
+            "SELECT id, name, lon_x, lat_y, dly_first_date, dly_last_date, elevation_m FROM stations",
         )?;
 
         let stations = stmt.query_map([], |row| {
@@ -388,6 +396,7 @@ impl Database {
                 lat_y: row.get(3)?,
                 dly_first_date: row.get(4)?,
                 dly_last_date: row.get(5)?,
+                elevation_m: row.get(6)?,
             })
         })?;
 
@@ -640,6 +649,7 @@ mod tests {
             43.7,
             Some("2020-01-01"),
             Some("2023-12-31"),
+            Some(173.4),
         )
         .unwrap();
 
@@ -658,8 +668,16 @@ mod tests {
         let db = Database::new_in_memory().unwrap();
         db.initialize_schema().unwrap();
 
-        db.insert_station(4607, &"Test Station".to_string(), -79.4, 43.7, None, None)
-            .unwrap();
+        db.insert_station(
+            4607,
+            &"Test Station".to_string(),
+            -79.4,
+            43.7,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         let data_id = db
             .insert_data(4607, 2023, Some("2023-10-20"), Some("2023-11-05"))
             .unwrap();
@@ -683,10 +701,19 @@ mod tests {
             43.7,
             Some("2020-01-01"),
             Some("2023-12-31"),
+            Some(173.4),
         )
         .unwrap();
-        db.insert_station(5678, &"Station 2".to_string(), -80.0, 44.0, None, None)
-            .unwrap();
+        db.insert_station(
+            5678,
+            &"Station 2".to_string(),
+            -80.0,
+            44.0,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
 
         let stations = db.get_all_stations().unwrap();
         assert_eq!(stations.len(), 2);
@@ -697,8 +724,16 @@ mod tests {
         let db = Database::new_in_memory().unwrap();
         db.initialize_schema().unwrap();
 
-        db.insert_station(4607, &"Test Station".to_string(), -79.4, 43.7, None, None)
-            .unwrap();
+        db.insert_station(
+            4607,
+            &"Test Station".to_string(),
+            -79.4,
+            43.7,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         db.insert_data(4607, 2023, None, None).unwrap();
 
         db.delete_station(4607).unwrap();
@@ -714,7 +749,7 @@ mod tests {
     fn test_upsert_data_replaces_same_station_year() {
         let db = Database::new_in_memory().unwrap();
         db.initialize_schema().unwrap();
-        db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None)
+        db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None, None)
             .unwrap();
 
         db.upsert_data(1, 2026, Some("2023-04-10"), Some("2023-11-01"), None)
@@ -742,7 +777,7 @@ mod tests {
     fn test_yearly_data_upsert_and_filter_by_year() {
         let db = Database::new_in_memory().unwrap();
         db.initialize_schema().unwrap();
-        db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None)
+        db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None, None)
             .unwrap();
 
         db.upsert_yearly_data(1, 2021, Some("2021-04-10"), Some("2021-11-01"))
@@ -768,7 +803,7 @@ mod tests {
     fn test_year_fetches_roundtrip_and_update() {
         let db = Database::new_in_memory().unwrap();
         db.initialize_schema().unwrap();
-        db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None)
+        db.insert_station(1, &"Station 1".to_string(), -79.4, 43.7, None, None, None)
             .unwrap();
 
         assert!(db.get_year_fetches(1).unwrap().is_empty());
@@ -898,5 +933,29 @@ mod tests {
         let tokens = db.list_client_tokens().unwrap();
         assert_eq!(tokens.len(), 1);
         assert!(tokens[0].revoked_at.is_some());
+    }
+
+    #[test]
+    fn test_adds_station_elevation_to_existing_databases() {
+        let db = Database::new_in_memory().unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE stations (id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+                    lon_x REAL NOT NULL, lat_y REAL NOT NULL,
+                    dly_first_date TEXT, dly_last_date TEXT);
+                 INSERT INTO stations VALUES (1, 'OLD', -79.4, 43.7, NULL, NULL);",
+            )
+            .unwrap();
+
+        // Running it twice must not add the column again.
+        db.initialize_schema().unwrap();
+        db.initialize_schema().unwrap();
+        assert_eq!(db.get_all_stations().unwrap()[0].elevation_m, None);
+
+        db.insert_station(1, &"OLD".to_string(), -79.4, 43.7, None, None, Some(112.5))
+            .unwrap();
+        assert_eq!(db.get_all_stations().unwrap()[0].elevation_m, Some(112.5));
     }
 }
