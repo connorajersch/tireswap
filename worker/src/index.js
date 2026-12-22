@@ -17,6 +17,11 @@ const RATE_LIMIT_MAX = 10;
 const RATE_LIMIT_MAX_BUCKETS = 5000;
 const TURNSTILE_VERIFY_URL =
   "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+const DEFAULT_DAILY_SIGNUP_CAP = 200;
+const SIGNUP_CAP_KEY_PREFIX = "signup-cap:";
+const SIGNUP_CAP_TTL_SECONDS = 2 * 24 * 60 * 60;
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
 
 const rateBuckets = new Map();
 const blockedUntil = new Map();
@@ -53,15 +58,25 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
     return json({ error: "forbidden_origin" }, 403, {});
   }
 
+  // Rate-limit before reading the body so oversized or malformed requests
+  // cannot force body buffering or parsing. Route, origin and preflight checks
+  // stay ahead of it.
+  if (env.DISABLE_RATE_LIMIT !== "true") {
+    if (await rateLimited(request, env)) {
+      return json({ error: "rate_limited" }, 429, { ...cors, "Retry-After": "60" });
+    }
+  }
+
   const declaredLength = parseContentLength(request.headers.get("Content-Length"));
   if (declaredLength !== null && declaredLength > MAX_BODY_BYTES) {
     return json({ error: "request_too_large" }, 413, cors);
   }
 
-  const bodyText = await request.text();
-  if (new TextEncoder().encode(bodyText).byteLength > MAX_BODY_BYTES) {
+  const bodyResult = await readRequestBody(request);
+  if (!bodyResult.ok) {
     return json({ error: "request_too_large" }, 413, cors);
   }
+  const bodyText = bodyResult.text;
 
   let input;
   try {
@@ -119,12 +134,6 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
     return json({ error: "consent_required" }, 400, cors);
   }
 
-  if (env.DISABLE_RATE_LIMIT !== "true") {
-    if (await rateLimited(request, env)) {
-      return json({ error: "rate_limited" }, 429, { ...cors, "Retry-After": "60" });
-    }
-  }
-
   const turnstileToken =
     typeof input.turnstileToken === "string" ? input.turnstileToken.trim() : "";
   if (!turnstileToken) {
@@ -149,6 +158,10 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
   });
   if (!verified) {
     return json({ error: "turnstile_failed" }, 400, cors);
+  }
+
+  if (await dailySignupCapReached(env, now)) {
+    return json({ error: "daily_cap_reached" }, 429, cors);
   }
 
   try {
@@ -257,12 +270,6 @@ async function handleUpdateRequest({ request, env, fetchImpl, input, cors, save 
   if (!env.EMAILOCTOPUS_API_KEY) {
     console.error("emailoctopus_config_missing");
     return json({ error: "not_configured" }, 500, cors);
-  }
-
-  if (env.DISABLE_RATE_LIMIT !== "true") {
-    if (await rateLimited(request, env)) {
-      return json({ error: "rate_limited" }, 429, { ...cors, "Retry-After": "60" });
-    }
   }
 
   const email = await verifyUpdateToken(token, env.UPDATE_TOKEN_SECRET);
@@ -478,6 +485,118 @@ function parseContentLength(value) {
   }
   const length = Number(trimmed);
   return Number.isSafeInteger(length) ? length : null;
+}
+
+// Read the request body while enforcing MAX_BODY_BYTES. A readable body stream
+// is consumed chunk by chunk and canceled as soon as the byte count exceeds the
+// limit; requests without a stream fall back to request.text() with a post-read
+// byte check. Returns { ok: false } when the body is too large.
+async function readRequestBody(request) {
+  const body = request.body;
+  if (!body || typeof body.getReader !== "function") {
+    const text = typeof request.text === "function" ? await request.text() : "";
+    if (textEncoder.encode(text).byteLength > MAX_BODY_BYTES) {
+      return { ok: false };
+    }
+    return { ok: true, text };
+  }
+
+  const reader = body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (!value) {
+        continue;
+      }
+      const bytes =
+        typeof value === "string"
+          ? textEncoder.encode(value)
+          : value instanceof ArrayBuffer
+            ? new Uint8Array(value)
+            : value;
+      total += bytes.byteLength;
+      if (total > MAX_BODY_BYTES) {
+        await reader.cancel().catch(() => {});
+        return { ok: false };
+      }
+      chunks.push(bytes);
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // The reader release lock can throw if the stream was already canceled.
+    }
+  }
+
+  if (chunks.length === 0) {
+    return { ok: true, text: "" };
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, text: textDecoder.decode(combined) };
+}
+
+function parseDailySignupCap(value) {
+  const raw = typeof value === "number" ? String(value) : value;
+  if (typeof raw === "string" && /^\d+$/.test(raw.trim())) {
+    const cap = Number(raw.trim());
+    if (Number.isSafeInteger(cap)) {
+      return cap;
+    }
+  }
+  return DEFAULT_DAILY_SIGNUP_CAP;
+}
+
+function parseSignupCounter(value) {
+  if (typeof value === "number" && Number.isInteger(value) && value >= 0) {
+    return value;
+  }
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    const count = Number(value.trim());
+    if (Number.isSafeInteger(count)) {
+      return count;
+    }
+  }
+  return 0;
+}
+
+// Best-effort cross-instance daily cap for confirmation-request signups, stored
+// in a Cloudflare KV binding keyed by the UTC day. KV writes are eventually
+// consistent (and not atomic), so concurrent requests can overshoot slightly.
+// Without a binding, or if KV errors, signups are allowed rather than blocked.
+async function dailySignupCapReached(env, now = Date.now()) {
+  const kv = env.SIGNUP_CAP_KV;
+  if (!kv || typeof kv.get !== "function" || typeof kv.put !== "function") {
+    return false;
+  }
+
+  const cap = parseDailySignupCap(env.DAILY_SIGNUP_CAP);
+  const day = new Date(now).toISOString().slice(0, 10);
+  const key = `${SIGNUP_CAP_KEY_PREFIX}${day}`;
+  try {
+    const count = parseSignupCounter(await kv.get(key));
+    if (count >= cap) {
+      console.error(`signup_daily_cap_reached date=${day} count=${count} cap=${cap}`);
+      return true;
+    }
+    await kv.put(key, String(count + 1), {
+      expirationTtl: SIGNUP_CAP_TTL_SECONDS,
+    });
+    return false;
+  } catch (error) {
+    console.error("signup_cap_kv_failed", error instanceof Error ? error.message : "unknown");
+    return false;
+  }
 }
 
 function corsHeaders(origin) {
