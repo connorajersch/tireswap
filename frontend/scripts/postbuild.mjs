@@ -3,7 +3,8 @@
 //    unknown paths, where the app sends the visitor home, and app.html for the app
 //    routes listed in public/_redirects.
 // 2. Writes the homepage, city and province pages plus sitemap.xml from public/data
-//    (see src/prerender.tsx). Skipped when the data bundle has not been generated.
+//    (see src/prerender.tsx), and adds link preview tags to app.html. Skipped when the
+//    data bundle has not been generated.
 import {
   copyFileSync,
   existsSync,
@@ -48,11 +49,12 @@ try {
       rolldownOptions: { output: { entryFileNames: "prerender.mjs" } },
     },
   });
-  const { buildPages, renderPage, renderSitemap } = await import(
+  const { buildPages, renderAppPage, renderPage, renderSitemap } = await import(
     pathToFileURL(join(bundleDir, "prerender.mjs")).href
   );
 
   const template = readFileSync(indexFile, "utf8");
+  writeFileSync(join(distDir, "app.html"), renderAppPage(template));
   const pages = buildPages(readJson("locations.json").locations, (id) =>
     readJson(`r/${id}.json`),
   );

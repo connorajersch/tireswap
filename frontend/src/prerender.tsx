@@ -55,6 +55,12 @@ const Shell = ({ className, children }: { className: string; children: ReactNode
   </div>
 );
 
+/** Shown when a page is shared. The file is in public/, 1200 x 630. */
+const SHARE_IMAGE = {
+  path: "/social-preview.png",
+  alt: "TireSwap: When do you swap your tires? A tire between a snowy blue half and an orange half.",
+};
+
 const homePage: Page = {
   path: "/",
   title: HOME_TITLE,
@@ -149,14 +155,26 @@ export const buildPages = (
   return pages;
 };
 
+/** What social sites and chat apps read to preview a link. */
+const ShareTags = ({ title, description }: Pick<Page, "title" | "description">) => (
+  <>
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="TireSwap" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:image" content={pageUrl(SHARE_IMAGE.path)} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={SHARE_IMAGE.alt} />
+    <meta name="twitter:card" content="summary_large_image" />
+  </>
+);
+
 const Head = ({ page }: { page: Page }) => (
   <>
     <link rel="canonical" href={pageUrl(page.path)} />
-    <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="TireSwap" />
-    <meta property="og:title" content={page.title} />
-    <meta property="og:description" content={page.description} />
     <meta property="og:url" content={pageUrl(page.path)} />
+    <ShareTags title={page.title} description={page.description} />
   </>
 );
 
@@ -206,6 +224,17 @@ export const renderPage = (template: string, page: Page): string => {
     `<div id="root"${page.hydrate ? " data-hydrate" : ""}>${body}</div>${data}`,
   );
 };
+
+/**
+ * Add the share tags to the empty page behind the app routes (/results, /explore and
+ * so on). It has no canonical link or og:url, because it stands in for many addresses.
+ */
+export const renderAppPage = (template: string): string =>
+  replaceOnce(
+    template,
+    /<\/head>/,
+    `${renderToStaticMarkup(<ShareTags title={HOME_TITLE} description={homePage.description} />)}</head>`,
+  );
 
 export const renderSitemap = (pages: Page[]): string => {
   const urls = pages
