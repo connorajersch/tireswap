@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { handleRequest, memoryRateLimited } from "../src/index.js";
 import { md5Hex } from "../src/md5.js";
+import { SignupCap } from "../src/signup-cap.js";
 import { signUpdateToken, verifyUpdateToken } from "../src/update-token.js";
 
 const TURNSTILE_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+const ALERT_WEBHOOK_URL = "https://alerts.example/tireswap";
 
 const env = {
   EMAILOCTOPUS_API_KEY: "test-key",
@@ -71,6 +73,12 @@ const mockFetch = (
         headers: { "content-type": "application/json" },
       });
     }
+    if (href === ALERT_WEBHOOK_URL) {
+      return new Response("ok", {
+        status: 200,
+        headers: { "content-type": "text/plain" },
+      });
+    }
     const next = emailOctopusResponses.shift() ?? { status: 500, body: {} };
     return new Response(JSON.stringify(next.body ?? {}), {
       status: next.status,
@@ -81,21 +89,73 @@ const mockFetch = (
   fn.turnstileCalls = () => calls.filter((call) => call.url === TURNSTILE_URL);
   fn.emailOctopusCalls = () =>
     calls.filter((call) => call.url.startsWith("https://api.emailoctopus.com"));
+  fn.alertCalls = () => calls.filter((call) => call.url === ALERT_WEBHOOK_URL);
   return fn;
 };
 
-const makeFakeKv = (initial = {}) => {
-  const store = new Map(Object.entries(initial));
-  const puts = [];
+// In-memory stand-in for Durable Object storage: get/put over a Map plus a
+// transacted variant whose calls run one at a time, matching the single
+// address space of a real Durable Object.
+const makeFakeCapStorage = () => {
+  const data = new Map();
+  const clone = (value) =>
+    value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+  const read = async (key) => clone(data.get(key));
+  const write = async (key, value) => {
+    data.set(key, clone(value));
+  };
+  let chain = Promise.resolve();
   return {
-    store,
-    puts,
-    async get(key) {
-      return store.has(key) ? store.get(key) : null;
+    data,
+    get: read,
+    put: write,
+    transaction(closure) {
+      const run = chain.then(() => closure({ get: read, put: write }));
+      chain = run.then(
+        () => {},
+        () => {},
+      );
+      return run;
     },
-    async put(key, value, options) {
-      puts.push({ key, value, options });
-      store.set(key, String(value));
+  };
+};
+
+// Emulates the SIGNUP_CAP Durable Object namespace. The object's fetch handlers
+// are serialized through a queue like the real input gate, so concurrent
+// requests actually contend for the counter.
+const makeFakeCapNamespace = () => {
+  const objects = new Map();
+  const objectFor = (name) => {
+    if (!objects.has(name)) {
+      const storage = makeFakeCapStorage();
+      const instance = new SignupCap({ storage });
+      let queue = Promise.resolve();
+      objects.set(name, {
+        storage,
+        instance,
+        fetch(input, init) {
+          const request = input instanceof Request ? input : new Request(input, init);
+          const run = queue.then(() => instance.fetch(request));
+          queue = run.then(
+            () => {},
+            () => {},
+          );
+          return run;
+        },
+      });
+    }
+    return objects.get(name);
+  };
+  return {
+    objects,
+    idFromName(name) {
+      return String(name);
+    },
+    get(id) {
+      return objectFor(id);
+    },
+    state(name = "daily-signup-cap") {
+      return objectFor(name).storage.data.get("state");
     },
   };
 };
@@ -864,19 +924,22 @@ test("falls back to request.text when the body stream is unavailable", async () 
   assert.equal((await valid.json()).state, "confirmation_sent");
 });
 
-test("daily signup cap counts verified signups in KV and rejects beyond the cap with an alert", async () => {
-  const kv = makeFakeKv();
-  const capEnv = { ...env, DAILY_SIGNUP_CAP: "2", SIGNUP_CAP_KV: kv };
+test("daily signup cap admits signups up to the cap, then rejects with Retry-After and one alert", async () => {
+  const namespace = makeFakeCapNamespace();
+  const capEnv = {
+    ...env,
+    DAILY_SIGNUP_CAP: "2",
+    SIGNUP_CAP: namespace,
+    SIGNUP_ALERT_WEBHOOK_URL: ALERT_WEBHOOK_URL,
+  };
   for (let i = 0; i < 2; i += 1) {
     const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }]);
     const response = await handleRequest(makeRequest(), capEnv, fetchImpl);
     assert.equal(response.status, 200);
     assert.equal((await response.json()).state, "confirmation_sent");
   }
-  const key = `signup-cap:${utcDay()}`;
-  assert.equal(kv.store.get(key), "2");
-  assert.equal(kv.puts.length, 2);
-  assert.equal(kv.puts[0].options.expirationTtl, 172800);
+  assert.equal(namespace.state().count, 2);
+  assert.equal(namespace.state().day, utcDay());
 
   const errors = [];
   const originalError = console.error;
@@ -886,21 +949,95 @@ test("daily signup cap counts verified signups in KV and rejects beyond the cap 
     const over = await handleRequest(makeRequest(), capEnv, overFetch);
     assert.equal(over.status, 429);
     assert.equal(over.headers.get("Access-Control-Allow-Origin"), "https://tireswap.app");
+    const retryAfter = over.headers.get("Retry-After");
+    assert.match(retryAfter ?? "", /^\d+$/);
+    assert.ok(Number(retryAfter) >= 1 && Number(retryAfter) <= 86400);
     assert.equal((await over.json()).error, "daily_cap_reached");
     assert.equal(overFetch.turnstileCalls().length, 1);
     assert.equal(overFetch.emailOctopusCalls().length, 0);
-    assert.equal(kv.store.get(key), "2");
-    assert.equal(kv.puts.length, 2);
+    assert.equal(namespace.state().count, 2);
     assert.ok(
       errors.some((line) => line.includes("signup_daily_cap_reached") && line.includes("cap=2")),
-      `expected cap alert, got: ${JSON.stringify(errors)}`,
+      `expected cap alert log, got: ${JSON.stringify(errors)}`,
+    );
+
+    const alerts = overFetch.alertCalls();
+    assert.equal(alerts.length, 1);
+    const payload = JSON.parse(alerts[0].init.body);
+    assert.equal(payload.event, "signup_daily_cap_reached");
+    assert.equal(payload.date, utcDay());
+    assert.equal(payload.count, 2);
+    assert.equal(payload.cap, 2);
+
+    // The alert fires once per day: a second capped request neither logs the
+    // alert line again nor posts the webhook again.
+    const secondFetch = mockFetch([]);
+    const second = await handleRequest(makeRequest(), capEnv, secondFetch);
+    assert.equal(second.status, 429);
+    assert.equal((await second.json()).error, "daily_cap_reached");
+    assert.equal(secondFetch.alertCalls().length, 0);
+    assert.equal(errors.filter((line) => line.includes("signup_daily_cap_reached")).length, 1);
+  } finally {
+    console.error = originalError;
+  }
+});
+
+test("daily signup cap holds under concurrent signups", async () => {
+  const namespace = makeFakeCapNamespace();
+  const capEnv = {
+    ...env,
+    DAILY_SIGNUP_CAP: "200",
+    SIGNUP_CAP: namespace,
+    SIGNUP_ALERT_WEBHOOK_URL: ALERT_WEBHOOK_URL,
+  };
+  let emailCalls = 0;
+  let alertCalls = 0;
+  const sharedFetch = async (url) => {
+    const href = String(url);
+    if (href === TURNSTILE_URL) {
+      return new Response(JSON.stringify({ success: true, hostname: "tireswap.app" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (href.startsWith("https://api.emailoctopus.com")) {
+      emailCalls += 1;
+      return new Response(JSON.stringify({ status: "pending" }), {
+        status: 201,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (href === ALERT_WEBHOOK_URL) {
+      alertCalls += 1;
+      return new Response("ok", { status: 200 });
+    }
+    throw new Error(`unexpected fetch ${href}`);
+  };
+
+  const errors = [];
+  const originalError = console.error;
+  console.error = (...args) => errors.push(args.join(" "));
+  try {
+    const responses = await Promise.all(
+      Array.from({ length: 1000 }, () => handleRequest(makeRequest(), capEnv, sharedFetch)),
+    );
+    const ok = responses.filter((response) => response.status === 200).length;
+    const capped = responses.filter((response) => response.status === 429).length;
+    assert.equal(ok, 200);
+    assert.equal(capped, 800);
+    assert.equal(emailCalls, 200);
+    assert.equal(alertCalls, 1);
+    assert.equal(namespace.state().count, 200);
+    assert.equal(
+      errors.filter((line) => line.includes("signup_daily_cap_reached")).length,
+      1,
     );
   } finally {
     console.error = originalError;
   }
 });
 
-test("daily signup cap is skipped when the SIGNUP_CAP_KV binding is absent", async () => {
+test("daily signup cap is skipped when the SIGNUP_CAP binding is absent", async () => {
   const capEnv = { ...env, DAILY_SIGNUP_CAP: "1" };
   for (let i = 0; i < 2; i += 1) {
     const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }]);
@@ -911,8 +1048,8 @@ test("daily signup cap is skipped when the SIGNUP_CAP_KV binding is absent", asy
 });
 
 test("daily signup cap only counts valid confirmation requests", async () => {
-  const kv = makeFakeKv();
-  const capEnv = { ...env, DAILY_SIGNUP_CAP: "1", SIGNUP_CAP_KV: kv };
+  const namespace = makeFakeCapNamespace();
+  const capEnv = { ...env, DAILY_SIGNUP_CAP: "1", SIGNUP_CAP: namespace };
   const cases = [
     [{ ...validBody, website: "https://spam.test" }, 200],
     [{ ...validBody, email: "nope" }, 400],
@@ -950,25 +1087,76 @@ test("daily signup cap only counts valid confirmation requests", async () => {
     updateFetch,
   );
   assert.equal(update.status, 200);
-  assert.equal(kv.puts.length, 0);
+  assert.equal(namespace.state(), undefined);
 
   const validFetch = mockFetch([{ status: 201, body: { status: "pending" } }]);
   const valid = await handleRequest(makeRequest(), capEnv, validFetch);
   assert.equal(valid.status, 200);
-  assert.equal(kv.puts.length, 1);
-  assert.equal(kv.store.get(`signup-cap:${utcDay()}`), "1");
+  assert.equal(namespace.state().count, 1);
 });
 
-test("daily signup cap fails open and logs when KV errors", async () => {
-  const kv = {
-    async get() {
-      throw new Error("kv unavailable");
-    },
-    async put() {
-      throw new Error("kv unavailable");
-    },
+test("duplicate signups (EmailOctopus 409) do not count against the daily cap", async () => {
+  const namespace = makeFakeCapNamespace();
+  const capEnv = { ...env, DAILY_SIGNUP_CAP: "1", SIGNUP_CAP: namespace };
+  for (let i = 0; i < 200; i += 1) {
+    const fetchImpl = mockFetch([{ status: 409, body: { error: { code: "MEMBER_EXISTS" } } }]);
+    const response = await handleRequest(makeRequest(), capEnv, fetchImpl);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).state, "confirmation_sent");
+    assert.equal(namespace.state().count, 0);
+  }
+
+  const freshFetch = mockFetch([{ status: 201, body: { status: "pending" } }]);
+  const fresh = await handleRequest(
+    makeRequest({ ...validBody, email: "new.visitor@example.com" }),
+    capEnv,
+    freshFetch,
+  );
+  assert.equal(fresh.status, 200);
+  assert.equal((await fresh.json()).state, "confirmation_sent");
+  assert.equal(freshFetch.emailOctopusCalls().length, 1);
+  assert.equal(namespace.state().count, 1);
+});
+
+test("failed EmailOctopus requests do not count against the daily cap", async () => {
+  const namespace = makeFakeCapNamespace();
+  const capEnv = { ...env, DAILY_SIGNUP_CAP: "1", SIGNUP_CAP: namespace };
+  const errors = [];
+  const originalError = console.error;
+  console.error = (...args) => errors.push(args.join(" "));
+  try {
+    for (let i = 0; i < 5; i += 1) {
+      const fetchImpl = mockFetch([{ status: 500, body: {} }]);
+      const response = await handleRequest(
+        makeRequest({ ...validBody, email: `fail${i}@example.com` }),
+        capEnv,
+        fetchImpl,
+      );
+      assert.equal(response.status, 502);
+      assert.equal((await response.json()).error, "email_service_unavailable");
+      assert.equal(namespace.state().count, 0);
+    }
+  } finally {
+    console.error = originalError;
+  }
+
+  const freshFetch = mockFetch([{ status: 201, body: { status: "pending" } }]);
+  const fresh = await handleRequest(makeRequest(), capEnv, freshFetch);
+  assert.equal(fresh.status, 200);
+  assert.equal((await fresh.json()).state, "confirmation_sent");
+  assert.equal(namespace.state().count, 1);
+});
+
+test("daily signup cap fails open and logs when the Durable Object errors", async () => {
+  const namespace = {
+    idFromName: (name) => String(name),
+    get: () => ({
+      async fetch() {
+        throw new Error("durable object unavailable");
+      },
+    }),
   };
-  const capEnv = { ...env, DAILY_SIGNUP_CAP: "1", SIGNUP_CAP_KV: kv };
+  const capEnv = { ...env, DAILY_SIGNUP_CAP: "1", SIGNUP_CAP: namespace };
   const errors = [];
   const originalError = console.error;
   console.error = (...args) => errors.push(args.join(" "));
@@ -977,10 +1165,116 @@ test("daily signup cap fails open and logs when KV errors", async () => {
     const response = await handleRequest(makeRequest(), capEnv, fetchImpl);
     assert.equal(response.status, 200);
     assert.equal((await response.json()).state, "confirmation_sent");
-    assert.ok(errors.some((line) => line.includes("signup_cap_kv_failed")));
+    assert.equal(fetchImpl.emailOctopusCalls().length, 1);
+    assert.ok(errors.some((line) => line.includes("signup_cap_unavailable")));
   } finally {
     console.error = originalError;
   }
+});
+
+test("daily cap alert only logs when no webhook is configured", async () => {
+  const namespace = makeFakeCapNamespace();
+  const capEnv = { ...env, DAILY_SIGNUP_CAP: "0", SIGNUP_CAP: namespace };
+  const errors = [];
+  const originalError = console.error;
+  console.error = (...args) => errors.push(args.join(" "));
+  try {
+    const fetchImpl = mockFetch([]);
+    const response = await handleRequest(makeRequest(), capEnv, fetchImpl);
+    assert.equal(response.status, 429);
+    assert.equal((await response.json()).error, "daily_cap_reached");
+    assert.equal(fetchImpl.emailOctopusCalls().length, 0);
+    assert.equal(fetchImpl.alertCalls().length, 0);
+    assert.equal(fetchImpl.calls.length, 1);
+    assert.ok(errors.some((line) => line.includes("signup_daily_cap_reached")));
+  } finally {
+    console.error = originalError;
+  }
+});
+
+test("daily cap alert webhook failure is logged without failing the capped response", async () => {
+  const namespace = makeFakeCapNamespace();
+  const capEnv = {
+    ...env,
+    DAILY_SIGNUP_CAP: "0",
+    SIGNUP_CAP: namespace,
+    SIGNUP_ALERT_WEBHOOK_URL: ALERT_WEBHOOK_URL,
+  };
+  const errors = [];
+  const originalError = console.error;
+  console.error = (...args) => errors.push(args.join(" "));
+  try {
+    const fetchImpl = async (url) => {
+      const href = String(url);
+      if (href === TURNSTILE_URL) {
+        return new Response(JSON.stringify({ success: true, hostname: "tireswap.app" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (href === ALERT_WEBHOOK_URL) {
+        return new Response("nope", { status: 500 });
+      }
+      throw new Error(`unexpected fetch ${href}`);
+    };
+    const response = await handleRequest(makeRequest(), capEnv, fetchImpl);
+    assert.equal(response.status, 429);
+    assert.equal((await response.json()).error, "daily_cap_reached");
+    assert.ok(errors.some((line) => line.includes("signup_cap_alert_failed")));
+  } finally {
+    console.error = originalError;
+  }
+});
+
+test("signup cap Durable Object resets the counter when the UTC day changes and rejects bad requests", async () => {
+  const namespace = makeFakeCapNamespace();
+  const stub = namespace.get("daily-signup-cap");
+  const post = (path, body) =>
+    stub.fetch(
+      new Request(`https://signup-cap.internal/${path}`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    );
+  const reserve = (day, cap) => post("reserve", { day, cap }).then((r) => r.json());
+  const release = (day) => post("release", { day }).then((r) => r.json());
+
+  assert.deepEqual(await reserve("2026-12-21", 1), {
+    allowed: true,
+    count: 1,
+    cap: 1,
+    notify: false,
+  });
+  const blocked = await reserve("2026-12-21", 1);
+  assert.deepEqual(blocked, { allowed: false, count: 1, cap: 1, notify: true });
+  assert.equal((await reserve("2026-12-21", 1)).notify, false);
+
+  assert.equal((await release("2026-12-21")).count, 0);
+  assert.equal((await release("2026-12-21")).count, 0);
+  assert.equal((await reserve("2026-12-21", 1)).allowed, true);
+
+  // A new UTC day starts the count over, and a late release for the old day
+  // does not touch the new day's count.
+  assert.deepEqual(await reserve("2026-12-22", 1), {
+    allowed: true,
+    count: 1,
+    cap: 1,
+    notify: false,
+  });
+  assert.equal((await release("2026-12-21")).count, 0);
+  assert.equal(namespace.state().day, "2026-12-22");
+  assert.equal(namespace.state().count, 1);
+
+  const badDay = await post("reserve", { day: "2026-02-30", cap: 1 });
+  assert.equal(badDay.status, 400);
+  const badCap = await post("reserve", { day: "2026-12-22", cap: -1 });
+  assert.equal(badCap.status, 400);
+  const getRes = await stub.fetch(
+    new Request("https://signup-cap.internal/reserve", { method: "GET" }),
+  );
+  assert.equal(getRes.status, 405);
+  const notFound = await post("nope", {});
+  assert.equal(notFound.status, 404);
 });
 
 test("finds the TireSwap reminders list by name when no list ID is configured", async () => {
@@ -1383,15 +1677,18 @@ test("public subscribe still returns confirmation_sent and stores no token when 
   assert.equal("UpdateToken" in sent.fields, false);
 });
 
-test("wrangler config disables workers_dev, removes localhost origins, and binds rate limiting and signup cap KV", async () => {
+test("wrangler config disables workers_dev, removes localhost origins, and binds rate limiting and the signup cap Durable Object", async () => {
   const config = await readFile(new URL("../wrangler.toml", import.meta.url), "utf8");
   assert.match(config, /^workers_dev\s*=\s*false$/m);
   assert.match(config, /^\[\[ratelimits\]\]$/m);
   assert.match(config, /^name\s*=\s*"RATE_LIMITER"$/m);
-  assert.match(config, /^\[\[kv_namespaces\]\]$/m);
-  assert.match(config, /^binding\s*=\s*"SIGNUP_CAP_KV"$/m);
-  assert.match(config, /^id\s*=\s*"[0-9a-f]{32}"$/m);
-  assert.match(config, /^DAILY_SIGNUP_CAP\s*=\s*"200"$/m);
+  assert.match(config, /^\[\[durable_objects\.bindings\]\]$/m);
+  assert.match(config, /^name\s*=\s*"SIGNUP_CAP"$/m);
+  assert.match(config, /^class_name\s*=\s*"SignupCap"$/m);
+  assert.match(config, /^\[\[migrations\]\]$/m);
+  assert.match(config, /^new_sqlite_classes\s*=\s*\["SignupCap"\]$/m);
+  assert.match(config, /^DAILY_SIGNUP_CAP\s*=\s*"1000"$/m);
+  assert.doesNotMatch(config, /kv_namespaces/);
   assert.doesNotMatch(config, /localhost/);
   const allowedLine = config
     .split("\n")

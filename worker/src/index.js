@@ -2,6 +2,8 @@ import { LOCATIONS } from "./locations.js";
 import { md5Hex } from "./md5.js";
 import { signUpdateToken, verifyUpdateToken } from "./update-token.js";
 
+export { SignupCap } from "./signup-cap.js";
+
 const DEFAULT_ALLOWED_ORIGINS = [
   "https://tireswap.app",
   "https://www.tireswap.app",
@@ -17,9 +19,9 @@ const RATE_LIMIT_MAX = 10;
 const RATE_LIMIT_MAX_BUCKETS = 5000;
 const TURNSTILE_VERIFY_URL =
   "https://challenges.cloudflare.com/turnstile/v0/siteverify";
-const DEFAULT_DAILY_SIGNUP_CAP = 200;
-const SIGNUP_CAP_KEY_PREFIX = "signup-cap:";
-const SIGNUP_CAP_TTL_SECONDS = 2 * 24 * 60 * 60;
+const DEFAULT_DAILY_SIGNUP_CAP = 1000;
+const SIGNUP_CAP_OBJECT_NAME = "daily-signup-cap";
+const SIGNUP_CAP_MAX = 1_000_000;
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
@@ -160,12 +162,24 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
     return json({ error: "turnstile_failed" }, 400, cors);
   }
 
-  if (await dailySignupCapReached(env, now)) {
-    return json({ error: "daily_cap_reached" }, 429, cors);
+  const day = utcDay(now);
+  const reservation = await reserveDailySignup(env, day);
+  if (!reservation.allowed) {
+    if (reservation.notify) {
+      await sendCapAlert(env, fetchImpl, {
+        day,
+        count: reservation.count,
+        cap: reservation.cap,
+      });
+    }
+    return json({ error: "daily_cap_reached" }, 429, {
+      ...cors,
+      "Retry-After": String(secondsUntilUtcMidnight(now)),
+    });
   }
 
   try {
-    const state = await subscribeWithEmailOctopus({
+    const { state, created } = await subscribeWithEmailOctopus({
       env,
       fetchImpl,
       email,
@@ -176,8 +190,14 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
       newsOffers: input.newsOffers === true,
       source: SOURCES.has(input.source) ? input.source : "results",
     });
+    // Duplicate addresses (EmailOctopus 409) and failed requests do not count
+    // against the daily cap; only a newly created contact keeps its slot.
+    if (!created) {
+      await releaseDailySignup(env, day);
+    }
     return json({ ok: true, state }, 200, cors);
   } catch (error) {
+    await releaseDailySignup(env, day);
     console.error(
       "emailoctopus_request_failed",
       error instanceof Error ? error.message : "unknown",
@@ -234,8 +254,13 @@ async function subscribeWithEmailOctopus({
   // A 409 means the contact already exists. Never mutate an existing contact
   // from the public form and return the same response as a fresh signup so the
   // endpoint cannot be used to probe list membership or overwrite reminders.
-  if (createRes.ok || createRes.status === 409) {
-    return "confirmation_sent";
+  // `created` lets the caller release the daily cap slot for an existing
+  // contact so duplicates never count as new signups.
+  if (createRes.ok) {
+    return { state: "confirmation_sent", created: true };
+  }
+  if (createRes.status === 409) {
+    return { state: "confirmation_sent", created: false };
   }
 
   throw new Error(`create_${createRes.status}${await safeErrorDetail(createRes)}`);
@@ -556,52 +581,134 @@ function parseDailySignupCap(value) {
   const raw = typeof value === "number" ? String(value) : value;
   if (typeof raw === "string" && /^\d+$/.test(raw.trim())) {
     const cap = Number(raw.trim());
-    if (Number.isSafeInteger(cap)) {
+    if (Number.isSafeInteger(cap) && cap <= SIGNUP_CAP_MAX) {
       return cap;
     }
   }
   return DEFAULT_DAILY_SIGNUP_CAP;
 }
 
-function parseSignupCounter(value) {
-  if (typeof value === "number" && Number.isInteger(value) && value >= 0) {
-    return value;
-  }
-  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
-    const count = Number(value.trim());
-    if (Number.isSafeInteger(count)) {
-      return count;
-    }
-  }
-  return 0;
+function utcDay(now = Date.now()) {
+  return new Date(now).toISOString().slice(0, 10);
 }
 
-// Best-effort cross-instance daily cap for confirmation-request signups, stored
-// in a Cloudflare KV binding keyed by the UTC day. KV writes are eventually
-// consistent (and not atomic), so concurrent requests can overshoot slightly.
-// Without a binding, or if KV errors, signups are allowed rather than blocked.
-async function dailySignupCapReached(env, now = Date.now()) {
-  const kv = env.SIGNUP_CAP_KV;
-  if (!kv || typeof kv.get !== "function" || typeof kv.put !== "function") {
-    return false;
-  }
+function secondsUntilUtcMidnight(now = Date.now()) {
+  const date = new Date(now);
+  const nextMidnight = Date.UTC(
+    date.getUTCFullYear(),
+    date.getUTCMonth(),
+    date.getUTCDate() + 1,
+  );
+  return Math.max(1, Math.ceil((nextMidnight - now) / 1000));
+}
 
+function signupCapStub(env) {
+  const namespace = env.SIGNUP_CAP;
+  if (
+    !namespace ||
+    typeof namespace.idFromName !== "function" ||
+    typeof namespace.get !== "function"
+  ) {
+    return null;
+  }
+  return namespace.get(namespace.idFromName(SIGNUP_CAP_OBJECT_NAME));
+}
+
+// Reserve a slot before calling EmailOctopus so concurrent signups cannot
+// overshoot the cap. The Durable Object serializes the check and increment; the
+// slot is released again when the request does not create a new contact. A
+// missing binding or a Durable Object failure logs signup_cap_unavailable and
+// lets the signup through, matching the previous best-effort policy.
+async function reserveDailySignup(env, day) {
   const cap = parseDailySignupCap(env.DAILY_SIGNUP_CAP);
-  const day = new Date(now).toISOString().slice(0, 10);
-  const key = `${SIGNUP_CAP_KEY_PREFIX}${day}`;
+  const stub = signupCapStub(env);
+  if (!stub || typeof stub.fetch !== "function") {
+    return { allowed: true, count: 0, cap, notify: false };
+  }
   try {
-    const count = parseSignupCounter(await kv.get(key));
-    if (count >= cap) {
-      console.error(`signup_daily_cap_reached date=${day} count=${count} cap=${cap}`);
-      return true;
-    }
-    await kv.put(key, String(count + 1), {
-      expirationTtl: SIGNUP_CAP_TTL_SECONDS,
+    const response = await stub.fetch("https://signup-cap.internal/reserve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ day, cap }),
     });
-    return false;
+    if (!response.ok) {
+      throw new Error(`reserve_${response.status}`);
+    }
+    const result = await response.json();
+    if (typeof result?.allowed !== "boolean") {
+      throw new Error("reserve_invalid_response");
+    }
+    return {
+      allowed: result.allowed,
+      count: typeof result.count === "number" ? result.count : 0,
+      cap: typeof result.cap === "number" ? result.cap : cap,
+      notify: result.notify === true,
+    };
   } catch (error) {
-    console.error("signup_cap_kv_failed", error instanceof Error ? error.message : "unknown");
-    return false;
+    console.error(
+      "signup_cap_unavailable",
+      error instanceof Error ? error.message : "unknown",
+    );
+    return { allowed: true, count: 0, cap, notify: false };
+  }
+}
+
+async function releaseDailySignup(env, day) {
+  const stub = signupCapStub(env);
+  if (!stub || typeof stub.fetch !== "function") {
+    return;
+  }
+  try {
+    const response = await stub.fetch("https://signup-cap.internal/release", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ day }),
+    });
+    if (!response.ok) {
+      console.error(`signup_cap_release_failed status=${response.status}`);
+    }
+  } catch (error) {
+    console.error(
+      "signup_cap_release_failed",
+      error instanceof Error ? error.message : "unknown",
+    );
+  }
+}
+
+// One alert per UTC day when the cap first tips over: always an error log line
+// for Workers Logs, plus a JSON webhook POST when SIGNUP_ALERT_WEBHOOK_URL is
+// set (for example an ntfy or chat webhook). The Durable Object returns
+// notify=true only on the first refusal of the day, so a flood of capped
+// requests sends one alert, not thousands.
+async function sendCapAlert(env, fetchImpl, { day, count, cap }) {
+  console.error(`signup_daily_cap_reached date=${day} count=${count} cap=${cap}`);
+  const webhook =
+    typeof env.SIGNUP_ALERT_WEBHOOK_URL === "string"
+      ? env.SIGNUP_ALERT_WEBHOOK_URL.trim()
+      : "";
+  if (!/^https:\/\//.test(webhook)) {
+    return;
+  }
+  try {
+    const response = await fetchImpl(webhook, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        event: "signup_daily_cap_reached",
+        site: "tireswap.app",
+        date: day,
+        count,
+        cap,
+      }),
+    });
+    if (!response.ok) {
+      console.error(`signup_cap_alert_failed status=${response.status}`);
+    }
+  } catch (error) {
+    console.error(
+      "signup_cap_alert_failed",
+      error instanceof Error ? error.message : "unknown",
+    );
   }
 }
 
