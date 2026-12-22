@@ -59,7 +59,8 @@ The public policy lives at `/privacy` and is linked from the sitewide footer, wi
 
 - `src/lib/cityPages.ts` decides which cities qualify (`CITY_PAGE_MIN_POPULATION`) and what their addresses are. The app and the build both use it.
 - After `vite build`, `scripts/postbuild.mjs` runs `src/prerender.tsx` to write the homepage, city and province HTML files and `sitemap.xml`. It skips this step when `public/data/` is missing.
-- Each city page carries its own data as JSON, so the app starts without fetching anything. The app replaces the prerendered markup once it loads.
+- Each city page carries its own data as JSON, so the app starts without fetching anything. The app replaces the prerendered markup of city and province pages once it loads.
+- The homepage is prerendered from the full app and hydrated, so its first render must not depend on `window`, the date or anything else only the browser knows.
 
 ## How the UI fits together
 

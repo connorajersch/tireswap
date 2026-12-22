@@ -378,6 +378,12 @@ button:disabled {
   pointer-events: auto;
 }
 
+/* On the first page load the content is already in the HTML. Fading it in would hide it,
+   and play a second time when the app replaces that markup. */
+.is-first-load .hero {
+  animation: none;
+}
+
 @keyframes rise {
   from {
     opacity: 0;

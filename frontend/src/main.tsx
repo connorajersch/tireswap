@@ -11,10 +11,19 @@ const basename = import.meta.env.BASE_URL.replace(/\/$/, "") || "/";
 
 initAnalytics();
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
+const root = document.getElementById("root")!;
+const app = (
   <React.StrictMode>
     <BrowserRouter basename={basename}>
       <App />
     </BrowserRouter>
-  </React.StrictMode>,
+  </React.StrictMode>
 );
+
+// The homepage HTML is the app's own first render, so React can take it over as it is.
+// Other prerendered pages are simplified versions, which the app replaces.
+if ("hydrate" in root.dataset) {
+  ReactDOM.hydrateRoot(root, app);
+} else {
+  ReactDOM.createRoot(root).render(app);
+}
