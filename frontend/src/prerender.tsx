@@ -1,0 +1,199 @@
+// This file never runs in the browser, so fast refresh does not apply.
+/* eslint-disable react-refresh/only-export-components */
+/**
+ * Build-time only: renders the city and province pages to HTML so search engines (and
+ * anyone waiting on JavaScript) get real content. scripts/postbuild.mjs bundles this for
+ * Node and writes the files. In the browser the app takes over and replaces the markup.
+ */
+import type { ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { StaticRouter } from "react-router-dom";
+import { toSearchLocation } from "./api/staticClient";
+import type { IndexEntry, OptimalDatesResponse } from "./api/types";
+import AppFooter from "./components/AppFooter";
+import ProvinceCities from "./components/ProvinceCities";
+import WhyTheseDates from "./components/WhyTheseDates";
+import {
+  SITE_ORIGIN,
+  cityPath,
+  nearbyCities,
+  provinceCities,
+  swapHeading,
+} from "./lib/cityPages";
+import { EMBEDDED_CITY_ID, type EmbeddedCity } from "./lib/embeddedCity";
+import { cityOf, placeFromLocation, provinceOf } from "./lib/place";
+
+type Page = {
+  /** Router path with a trailing slash, e.g. "/on/windsor/". */
+  path: string;
+  title: string;
+  description: string;
+  body: ReactNode;
+  /** Set on city pages. */
+  city?: EmbeddedCity;
+};
+
+const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
+
+const pageUrl = (path: string): string => `${SITE_ORIGIN}${BASE}${path}`;
+
+const Shell = ({ className, children }: { className: string; children: ReactNode }) => (
+  <div className={`app ${className}`}>
+    <div className="stage" />
+    <header className="app-header">
+      <a className="brand" href={`${BASE}/`}>
+        TireSwap
+      </a>
+    </header>
+    <main>{children}</main>
+    <AppFooter />
+  </div>
+);
+
+const cityPage = (
+  entries: IndexEntry[],
+  entry: IndexEntry,
+  path: string,
+  data: OptimalDatesResponse,
+): Page => {
+  const place = placeFromLocation(toSearchLocation(entry));
+  const nearby = nearbyCities(entries, entry);
+  const summer = data.switch_to_summer;
+  const winter = data.switch_to_winter;
+  const heading = swapHeading(place.label);
+  return {
+    path,
+    title: `${heading} | TireSwap`,
+    description: `In ${place.label}, put summer tires on around ${summer} and winter tires on around ${winter}. Based on six years of temperatures from ${data.stations.returned} nearby weather stations.`,
+    city: { place, nearby, data },
+    body: (
+      <Shell className="page-swap">
+        <section className="hero swap">
+          <h1 className="place">{heading}</h1>
+          <div className="date-cards">
+            <div className="date-card date-card-winter">
+              <span>Winters on</span>
+              <strong>{winter}</strong>
+            </div>
+            <div className="date-card date-card-summer">
+              <span>Summers on</span>
+              <strong>{summer}</strong>
+            </div>
+          </div>
+        </section>
+        <WhyTheseDates
+          city={cityOf(place)}
+          province={provinceOf(place)}
+          data={data}
+          nearby={nearby}
+        />
+      </Shell>
+    ),
+  };
+};
+
+/** Every page to write. Throws when two cities would share an address. */
+export const buildPages = (
+  entries: IndexEntry[],
+  readResult: (id: string) => OptimalDatesResponse,
+): Page[] => {
+  const pages: Page[] = [];
+  const seen = new Map<string, string>();
+  const provinces = new Set<string>();
+
+  for (const entry of entries) {
+    const path = cityPath(entry);
+    if (!path) {
+      continue;
+    }
+    const other = seen.get(path);
+    if (other) {
+      throw new Error(`${entry.id} and ${other} both map to ${path}`);
+    }
+    seen.set(path, entry.id);
+    provinces.add(entry.province);
+    pages.push(cityPage(entries, entry, path, readResult(entry.id)));
+  }
+
+  for (const code of provinces) {
+    const province = provinceCities(entries, code);
+    const path = province?.provinces.find(({ name }) => name === province.name)?.path;
+    if (!province || !path) {
+      continue;
+    }
+    pages.push({
+      path,
+      title: `${swapHeading(province.name)} | TireSwap`,
+      description: `Summer and winter tire swap dates for ${province.cities.length === 1 ? province.cities[0]?.name : `${province.cities.length} cities`} in ${province.name}, based on temperatures from nearby weather stations.`,
+      body: (
+        <Shell className="page-landing page-province">
+          <ProvinceCities province={province} />
+        </Shell>
+      ),
+    });
+  }
+  return pages;
+};
+
+const Head = ({ page }: { page: Page }) => (
+  <>
+    <link rel="canonical" href={pageUrl(page.path)} />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="TireSwap" />
+    <meta property="og:title" content={page.title} />
+    <meta property="og:description" content={page.description} />
+    <meta property="og:url" content={pageUrl(page.path)} />
+  </>
+);
+
+/** Swap one piece of the built index.html, failing loudly if the template changed. */
+const replaceOnce = (html: string, pattern: RegExp, replacement: string): string => {
+  if (!pattern.test(html)) {
+    throw new Error(`index.html no longer matches ${pattern}`);
+  }
+  return html.replace(pattern, () => replacement);
+};
+
+/** Fill the built index.html with one page. */
+export const renderPage = (template: string, page: Page): string => {
+  const body = renderToStaticMarkup(
+    <StaticRouter basename={BASE || "/"} location={`${BASE}${page.path}`}>
+      {page.body}
+    </StaticRouter>,
+  )
+    // The CSP blocks style attributes in HTML. React sets these again in the browser.
+    .replace(/ style="[^"]*"/g, "");
+  // "<" is escaped so no value can close the script element. The type is not
+  // executable, so the script-src policy does not apply to it.
+  const data = page.city
+    ? `<script type="application/json" id="${EMBEDDED_CITY_ID}">${JSON.stringify(page.city).replace(/</g, "\\u003c")}</script>`
+    : "";
+
+  let html = replaceOnce(
+    template,
+    /<title>[^<]*<\/title>/,
+    renderToStaticMarkup(<title>{page.title}</title>),
+  );
+  html = replaceOnce(
+    html,
+    /<meta\s+name="description"[^>]*>/,
+    renderToStaticMarkup(<meta name="description" content={page.description} />),
+  );
+  html = replaceOnce(
+    html,
+    /<\/head>/,
+    `${renderToStaticMarkup(<Head page={page} />)}</head>`,
+  );
+  return replaceOnce(
+    html,
+    /<div id="root"><\/div>/,
+    `<div id="root">${body}</div>${data}`,
+  );
+};
+
+export const renderSitemap = (pages: Page[]): string => {
+  const urls = ["/", ...pages.map((page) => page.path)]
+    .map((path) => `  <url><loc>${pageUrl(path)}</loc></url>`)
+    .join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`;
+};

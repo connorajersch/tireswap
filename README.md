@@ -54,7 +54,7 @@ Component docs: [backend/README.md](backend/README.md), [backend/API.md](backend
 1. Compiles the Rust backend, which is used at build time only.
 2. Refreshes the SQLite climate database with `--update-db`. The database is cached between runs, so only new data is downloaded.
 3. Runs `--precompute frontend/public/data`, which analyzes all 3,287 locations and writes `locations.json`, `map.json`, and `r/<id>.json` (one file per location).
-4. Builds the frontend with `VITE_DATA_MODE=static` and the base path reported by the Pages action (`/` on the `tireswap.app` custom domain).
+4. Builds the frontend with `VITE_DATA_MODE=static` and the base path reported by the Pages action (`/` on the `tireswap.app` custom domain). This also writes a page for each city of 25,000 people or more, a page per province, and `sitemap.xml`.
 5. Deploys `frontend/dist` to GitHub Pages.
 
 One-time setup: in the repository Settings, open Pages and set Source to GitHub Actions.

@@ -33,12 +33,13 @@ jobs:
       - name: Backend tests
         run: cargo test --manifest-path backend/Cargo.toml --locked
 
-      - name: Frontend typecheck and build
+      - name: Frontend typecheck, tests and build
         working-directory: frontend
         shell: bash
         run: |
           npm ci
           npm run typecheck
+          npm test
           npm run build
 
       - name: Worker install and tests

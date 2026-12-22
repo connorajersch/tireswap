@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist-prerender/
 public/data/
 *.tsbuildinfo
 vite.config.js

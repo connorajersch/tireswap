@@ -19,6 +19,8 @@ export type SearchLocation = {
   source: string;
   /** Precomputed location id used by the static data bundle (e.g. "c-6167865"). */
   data_id?: string;
+  /** Address of the location's own page, for cities that have one ("/on/windsor/"). */
+  path?: string | null;
 };
 
 export type SearchApiResponse = {
@@ -58,6 +60,13 @@ export type OutlierSummary = {
   stations_affected: number;
 };
 
+/** One year's swap dates, averaged across the stations ("April 12"). */
+export type YearSummary = {
+  year: number;
+  switch_to_summer: string | null;
+  switch_to_winter: string | null;
+};
+
 export type OptimalDatesResponse = {
   latitude: number;
   longitude: number;
@@ -76,6 +85,8 @@ export type OptimalDatesResponse = {
     data_years: DataYearsSummary;
     outliers: OutlierSummary[];
   };
+  /** Newest first. Missing from result files cached before it was added. */
+  years?: YearSummary[];
 };
 
 /** One entry of data/locations.json (index version 2). */

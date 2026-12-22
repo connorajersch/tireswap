@@ -9,7 +9,7 @@ import {
 import { ApiError, type SearchLocation, dataMode, searchLocations } from "../api/client";
 import { errorMessage } from "../api/errors";
 import { popularLocationsStatic } from "../api/staticClient";
-import { shortCityName } from "../lib/place";
+import { shortCityName } from "../lib/cityPages";
 
 const MAX_OPTIONS = 6;
 

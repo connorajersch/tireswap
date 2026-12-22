@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Navigate, useSearchParams } from "react-router-dom";
-import { type OptimalDatesResponse, dataMode, getOptimalDates } from "../api/client";
+import { Navigate } from "react-router-dom";
+import { type OptimalDatesResponse, getOptimalDates } from "../api/client";
 import { errorMessage } from "../api/errors";
-import { locationById, nearestLocationTo } from "../api/staticClient";
 import Reminders from "../components/Reminders";
 import WhyTheseDates from "../components/WhyTheseDates";
 import { trackEvent } from "../lib/analytics";
+import { swapHeading } from "../lib/cityPages";
 import {
   type Season,
   dayOffset,
@@ -14,14 +14,8 @@ import {
   makeSeason,
   parseDay,
 } from "../lib/dates";
-import {
-  type Place,
-  cityOf,
-  placeFromLocation,
-  placeFromParams,
-  placeWithNearest,
-  provinceOf,
-} from "../lib/place";
+import { type Place, cityOf, provinceOf } from "../lib/place";
+import { usePlace } from "../lib/usePlace";
 import { TYPICAL_SEASON } from "../lib/wheel";
 import { useShell, useWheelState } from "../lib/wheelContext";
 
@@ -129,7 +123,7 @@ const DateHeadline = ({
   const { day } = useWheelState();
   return (
     <>
-      <h1>{formatDay(day)}</h1>
+      <p className="big-date">{formatDay(day)}</p>
       <p className="status">
         {season ? statusLine(day, wheel.today, season, oddYears, stations) : fallback}
       </p>
@@ -161,45 +155,13 @@ const DateCard = ({
 );
 
 const Results = () => {
-  const [searchParams] = useSearchParams();
-  const query = searchParams.toString();
-  const [place, setResolvedPlace] = useState<Place | null>(() =>
-    placeFromParams(new URLSearchParams(query)),
-  );
+  const { place, nearby } = usePlace();
   const { wheel, setPlace } = useShell();
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [reminding, setReminding] = useState(false);
   const whyRef = useRef<HTMLElement>(null);
   const trackedLoad = useRef<string | null>(null);
-
-  // Resolve the place name from locations.json, never from the URL. With a data id
-  // look it up directly; without one use the city nearest the coordinates.
-  useEffect(() => {
-    const base = placeFromParams(new URLSearchParams(query));
-    setResolvedPlace(base);
-    if (!base || dataMode !== "static") {
-      return undefined;
-    }
-    let cancelled = false;
-    const resolve = base.dataId
-      ? locationById(base.dataId).then((location) =>
-          location ? placeFromLocation(location) : null,
-        )
-      : nearestLocationTo(base.lat, base.lon).then((location) =>
-          location ? placeWithNearest(base, location) : null,
-        );
-    resolve
-      .then((resolved) => {
-        if (!cancelled && resolved) {
-          setResolvedPlace(resolved);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [query]);
 
   useEffect(() => {
     if (!place) {
@@ -244,9 +206,11 @@ const Results = () => {
 
   useEffect(() => {
     if (place) {
-      document.title = season
-        ? `${formatDay(season.summer)} and ${formatDay(season.winter)} in ${place.label} | TireSwap`
-        : `${place.label} | TireSwap`;
+      document.title = place.path
+        ? `${swapHeading(place.label)} | TireSwap`
+        : season
+          ? `${formatDay(season.summer)} and ${formatDay(season.winter)} in ${place.label} | TireSwap`
+          : `${place.label} | TireSwap`;
     }
     wheel.setSubject(
       place && data && season
@@ -260,7 +224,10 @@ const Results = () => {
     );
   }, [wheel, place, data, season, oddYears]);
 
-  if (!place) {
+  if (place === undefined) {
+    return null;
+  }
+  if (place === null) {
     return <Navigate to="/" replace />;
   }
 
@@ -274,9 +241,13 @@ const Results = () => {
   return (
     <>
       <section className="hero swap">
-        <p className="place">
-          {place.postalCode ? `${place.postalCode}, ${place.label}` : place.label}
-        </p>
+        <h1 className="place">
+          {place.path
+            ? swapHeading(place.label)
+            : place.postalCode
+              ? `${place.postalCode}, ${place.label}`
+              : place.label}
+        </h1>
         <DateHeadline
           season={season}
           oddYears={oddYears}
@@ -355,6 +326,7 @@ const Results = () => {
           city={cityOf(place)}
           province={provinceOf(place)}
           data={data}
+          nearby={nearby}
         />
       )}
     </>

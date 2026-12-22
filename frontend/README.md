@@ -38,7 +38,7 @@ Analytics is Umami Cloud, loaded only in production builds for `tireswap.app`:
 - `VITE_UMAMI_WEBSITE_ID` - optional override for the public Umami website ID. `src/lib/analytics.ts` defaults to the `tireswap.app` property ID.
 - `VITE_ANALYTICS_DOMAIN` - domain allowlist, defaults to `tireswap.app`.
 
-The tracker uses `data-exclude-search="true"` so query strings never reach analytics. Results URLs contain postal codes and coordinates; those are kept out of analytics.
+The tracker uses `data-exclude-search="true"` so query strings never reach analytics. Results URLs contain postal codes and coordinates; those are kept out of analytics. City page addresses do show up as pageviews and name the city.
 
 Events:
 
@@ -53,14 +53,24 @@ Never send postal codes, coordinates, raw search queries, `location` labels, ema
 
 The public policy lives at `/privacy` and is linked from the sitewide footer, with an additional link in the Explore panel. Update it before adding email reminders, accounts, sponsor click tracking, or any new analytics event.
 
+## City pages
+
+GitHub Pages answers `/results` with a 404 status, so search engines skip it. Cities with at least 25,000 people (197 of them) get a real page instead, such as `/on/windsor/`, plus one page per province that lists them.
+
+- `src/lib/cityPages.ts` decides which cities qualify (`CITY_PAGE_MIN_POPULATION`) and what their addresses are. The app and the build both use it.
+- After `vite build`, `scripts/postbuild.mjs` runs `src/prerender.tsx` to write the HTML files and `sitemap.xml`. It skips this step when `public/data/` is missing.
+- Each city page carries its own data as JSON, so the app starts without fetching anything. The app replaces the prerendered markup once it loads.
+
 ## How the UI fits together
 
-| Route                            | What it shows                                        |
-| -------------------------------- | ---------------------------------------------------- |
-| `/`                              | Search, on top of the tire                           |
-| `/results?...`                   | The two swap dates for a place. Old links still work |
-| `/explore?region=on&data_id=...` | Explore Canada map (static mode only)                |
-| `/privacy`                       | Privacy policy and analytics disclosure              |
+| Route                            | What it shows                                         |
+| -------------------------------- | ----------------------------------------------------- |
+| `/`                              | Search, on top of the tire                            |
+| `/results?...`                   | The two swap dates for a place. Old links still work  |
+| `/on/windsor/`                   | The same page for a larger city, with its own address |
+| `/on/`                           | Every city page in a province, with dates             |
+| `/explore?region=on&data_id=...` | Explore Canada map (static mode only)                 |
+| `/privacy`                       | Privacy policy and analytics disclosure               |
 
 - The tire is one canvas owned by `src/lib/wheel.ts` (`WheelEngine`). `AppLayout` creates it once and it stays mounted on every route, so it keeps its position and momentum. Pages talk to it through `useShell()` and `useWheelState()` in `src/lib/wheelContext.ts`.
 - One full turn is 365 days. Swap days are days of a non-leap year, the same as in the Rust analyzer.

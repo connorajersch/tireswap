@@ -1,6 +1,7 @@
 import type { SearchLocation } from "../api/client";
+import { shortCityName } from "./cityPages";
 
-/** A location the visitor picked. It lives in the /results query string. */
+/** A location the visitor picked. It lives in the URL: a city page or a /results query. */
 export type Place = {
   /** "Windsor, ON" */
   label: string;
@@ -8,11 +9,9 @@ export type Place = {
   lon: number;
   postalCode: string | null;
   dataId: string | null;
+  /** The city's own page, "/on/windsor/", when it has one. */
+  path: string | null;
 };
-
-/** Postal areas come with their neighbourhoods: "Vancouver (Gastown / Yaletown)". */
-export const shortCityName = (name: string): string =>
-  name.replace(/\s*\(.*\)/, "").trim();
 
 const NEUTRAL_LABEL = "your location";
 
@@ -51,6 +50,7 @@ export const placeFromLocation = (location: SearchLocation): Place => ({
   lon: location.lon,
   postalCode: location.postal_code,
   dataId: location.data_id ?? null,
+  path: location.path ?? null,
 });
 
 /** Keep a validated URL postal code when the nearest dataset entry has none. */
@@ -63,6 +63,10 @@ export const placeWithNearest = (base: Place, nearest: SearchLocation): Place =>
 };
 
 export const resultsPath = (place: Place): string => {
+  // Someone who searched a postal code keeps seeing it, so those stay on /results.
+  if (place.path && !place.postalCode) {
+    return place.path;
+  }
   const params = new URLSearchParams({
     location: place.label,
     latitude: place.lat.toString(),
@@ -105,6 +109,7 @@ export const placeFromParams = (params: URLSearchParams): Place | null => {
     lon,
     postalCode: sanitizePostalCode(params.get("postalCode")),
     dataId,
+    path: null,
   };
 };
 

@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { getOptimalDates, type SearchLocation } from "../api/client";
 import SearchBox from "../components/SearchBox";
 import { isoDate, parseDay } from "../lib/dates";
-import { shortCityName } from "../lib/place";
+import { shortCityName } from "../lib/cityPages";
 import { parseUpdateToken } from "../lib/updateToken";
 
 const REMINDERS_ENDPOINT =
