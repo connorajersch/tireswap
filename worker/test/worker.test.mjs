@@ -84,6 +84,24 @@ const mockFetch = (
   return fn;
 };
 
+const makeFakeKv = (initial = {}) => {
+  const store = new Map(Object.entries(initial));
+  const puts = [];
+  return {
+    store,
+    puts,
+    async get(key) {
+      return store.has(key) ? store.get(key) : null;
+    },
+    async put(key, value, options) {
+      puts.push({ key, value, options });
+      store.set(key, String(value));
+    },
+  };
+};
+
+const utcDay = (now = Date.now()) => new Date(now).toISOString().slice(0, 10);
+
 test("creates a pending contact and asks for confirmation", async () => {
   const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }]);
   const response = await handleRequest(
@@ -302,6 +320,53 @@ test("rate limiting uses the shared Workers binding across fresh module instance
   assert.equal(third.status, 429);
   assert.equal(freshFetch.calls.length, 0);
   assert.deepEqual(keys, ["198.51.100.20", "198.51.100.20", "198.51.100.20"]);
+});
+
+test("rate limiting runs before reading or parsing the body", async () => {
+  const limiter = {
+    async limit() {
+      return { success: false };
+    },
+  };
+  const rateLimitEnv = {
+    ...env,
+    DISABLE_RATE_LIMIT: "",
+    RATE_LIMITER: limiter,
+  };
+  let bodyRead = false;
+  const baseRequest = makeRequest(validBody, {
+    headers: { "Content-Length": "5000", "CF-Connecting-IP": "192.0.2.77" },
+  });
+  const request = new Proxy(baseRequest, {
+    get(target, property, receiver) {
+      if (property === "text" || property === "body") {
+        bodyRead = true;
+        return property === "text" ? async () => "{}" : null;
+      }
+      const value = Reflect.get(target, property, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const fetchImpl = mockFetch([]);
+  const response = await handleRequest(request, rateLimitEnv, fetchImpl);
+  assert.equal(response.status, 429);
+  assert.equal((await response.json()).error, "rate_limited");
+  assert.equal(response.headers.get("Retry-After"), "60");
+  assert.equal(bodyRead, false);
+  assert.equal(fetchImpl.calls.length, 0);
+
+  const invalidFetch = mockFetch([]);
+  const invalid = await handleRequest(
+    makeRequest(validBody, {
+      rawBody: "{not json",
+      headers: { "CF-Connecting-IP": "192.0.2.78" },
+    }),
+    rateLimitEnv,
+    invalidFetch,
+  );
+  assert.equal(invalid.status, 429);
+  assert.equal((await invalid.json()).error, "rate_limited");
+  assert.equal(invalidFetch.calls.length, 0);
 });
 
 test("in-memory fallback rate limit holds after many other IPs", () => {
@@ -682,11 +747,9 @@ test("rejects an oversized Content-Length before reading the body", async () => 
   });
   const request = new Proxy(baseRequest, {
     get(target, property, receiver) {
-      if (property === "text") {
-        return async () => {
-          bodyRead = true;
-          return "{}";
-        };
+      if (property === "text" || property === "body") {
+        bodyRead = true;
+        return property === "text" ? async () => "{}" : null;
       }
       const value = Reflect.get(target, property, receiver);
       return typeof value === "function" ? value.bind(target) : value;
@@ -718,6 +781,206 @@ test("keeps the post-read size check when Content-Length is missing", async () =
 
   assert.equal(response.status, 413);
   assert.equal(fetchImpl.calls.length, 0);
+});
+
+test("enforces MAX_BODY_BYTES while streaming and cancels an oversized body with no Content-Length", async () => {
+  let chunksServed = 0;
+  let cancelled = false;
+  const chunk = new Uint8Array(1024);
+  const stream = new ReadableStream({
+    pull(controller) {
+      chunksServed += 1;
+      if (chunksServed > 20) {
+        controller.error(new Error("stream read past the limit"));
+        return;
+      }
+      controller.enqueue(chunk);
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const request = makeRequest(validBody, { rawBody: stream, duplex: "half" });
+  assert.equal(request.headers.get("Content-Length"), null);
+  const fetchImpl = mockFetch([]);
+  const response = await handleRequest(request, env, fetchImpl);
+
+  assert.equal(response.status, 413);
+  assert.equal((await response.json()).error, "request_too_large");
+  assert.equal(cancelled, true);
+  assert.ok(chunksServed <= 8, `expected early cancellation, served ${chunksServed} chunks`);
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test("rejects POST requests with no body or an empty body as invalid_json", async () => {
+  const noBody = new Request("https://api.tireswap.app/subscribe", {
+    method: "POST",
+    headers: { Origin: "https://tireswap.app", "Content-Type": "application/json" },
+  });
+  const emptyBody = makeRequest(validBody, { rawBody: "" });
+  for (const request of [noBody, emptyBody]) {
+    const fetchImpl = mockFetch([]);
+    const response = await handleRequest(request, env, fetchImpl);
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error, "invalid_json");
+    assert.equal(fetchImpl.calls.length, 0);
+  }
+});
+
+test("falls back to request.text when the body stream is unavailable", async () => {
+  const makeFallbackRequest = (text) => {
+    const baseRequest = makeRequest();
+    return new Proxy(baseRequest, {
+      get(target, property, receiver) {
+        if (property === "body") {
+          return null;
+        }
+        if (property === "text") {
+          return async () => text;
+        }
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  };
+
+  const oversizedFetch = mockFetch([]);
+  const oversized = await handleRequest(
+    makeFallbackRequest("x".repeat(5000)),
+    env,
+    oversizedFetch,
+  );
+  assert.equal(oversized.status, 413);
+  assert.equal((await oversized.json()).error, "request_too_large");
+  assert.equal(oversizedFetch.calls.length, 0);
+
+  const validFetch = mockFetch([{ status: 201, body: { status: "pending" } }]);
+  const valid = await handleRequest(
+    makeFallbackRequest(JSON.stringify(validBody)),
+    env,
+    validFetch,
+  );
+  assert.equal(valid.status, 200);
+  assert.equal((await valid.json()).state, "confirmation_sent");
+});
+
+test("daily signup cap counts verified signups in KV and rejects beyond the cap with an alert", async () => {
+  const kv = makeFakeKv();
+  const capEnv = { ...env, DAILY_SIGNUP_CAP: "2", SIGNUP_CAP_KV: kv };
+  for (let i = 0; i < 2; i += 1) {
+    const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }]);
+    const response = await handleRequest(makeRequest(), capEnv, fetchImpl);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).state, "confirmation_sent");
+  }
+  const key = `signup-cap:${utcDay()}`;
+  assert.equal(kv.store.get(key), "2");
+  assert.equal(kv.puts.length, 2);
+  assert.equal(kv.puts[0].options.expirationTtl, 172800);
+
+  const errors = [];
+  const originalError = console.error;
+  console.error = (...args) => errors.push(args.join(" "));
+  try {
+    const overFetch = mockFetch([{ status: 201, body: { status: "pending" } }]);
+    const over = await handleRequest(makeRequest(), capEnv, overFetch);
+    assert.equal(over.status, 429);
+    assert.equal(over.headers.get("Access-Control-Allow-Origin"), "https://tireswap.app");
+    assert.equal((await over.json()).error, "daily_cap_reached");
+    assert.equal(overFetch.turnstileCalls().length, 1);
+    assert.equal(overFetch.emailOctopusCalls().length, 0);
+    assert.equal(kv.store.get(key), "2");
+    assert.equal(kv.puts.length, 2);
+    assert.ok(
+      errors.some((line) => line.includes("signup_daily_cap_reached") && line.includes("cap=2")),
+      `expected cap alert, got: ${JSON.stringify(errors)}`,
+    );
+  } finally {
+    console.error = originalError;
+  }
+});
+
+test("daily signup cap is skipped when the SIGNUP_CAP_KV binding is absent", async () => {
+  const capEnv = { ...env, DAILY_SIGNUP_CAP: "1" };
+  for (let i = 0; i < 2; i += 1) {
+    const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }]);
+    const response = await handleRequest(makeRequest(), capEnv, fetchImpl);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).state, "confirmation_sent");
+  }
+});
+
+test("daily signup cap only counts valid confirmation requests", async () => {
+  const kv = makeFakeKv();
+  const capEnv = { ...env, DAILY_SIGNUP_CAP: "1", SIGNUP_CAP_KV: kv };
+  const cases = [
+    [{ ...validBody, website: "https://spam.test" }, 200],
+    [{ ...validBody, email: "nope" }, 400],
+    [{ ...validBody, city_id: "nope" }, 400],
+    [{ ...validBody, springDate: null, fallDate: null }, 400],
+    [{ ...validBody, consent: false }, 400],
+    [{ ...validBody, turnstileToken: "" }, 400],
+  ];
+  for (const [body, expectedStatus] of cases) {
+    const response = await handleRequest(makeRequest(body), capEnv, mockFetch([]));
+    assert.equal(response.status, expectedStatus);
+  }
+  const failedTurnstile = await handleRequest(
+    makeRequest(),
+    capEnv,
+    mockFetch([], { turnstileSuccess: false }),
+  );
+  assert.equal(failedTurnstile.status, 400);
+  assert.equal((await failedTurnstile.json()).error, "turnstile_failed");
+
+  const token = await signUpdateToken("driver@example.com", env.UPDATE_TOKEN_SECRET);
+  const updateFetch = mockFetch([
+    {
+      status: 200,
+      body: {
+        email_address: "driver@example.com",
+        status: "subscribed",
+        fields: { City: "Toronto", Province: "ON" },
+      },
+    },
+  ]);
+  const update = await handleRequest(
+    makeRequest({ token }, { path: "/update/lookup" }),
+    capEnv,
+    updateFetch,
+  );
+  assert.equal(update.status, 200);
+  assert.equal(kv.puts.length, 0);
+
+  const validFetch = mockFetch([{ status: 201, body: { status: "pending" } }]);
+  const valid = await handleRequest(makeRequest(), capEnv, validFetch);
+  assert.equal(valid.status, 200);
+  assert.equal(kv.puts.length, 1);
+  assert.equal(kv.store.get(`signup-cap:${utcDay()}`), "1");
+});
+
+test("daily signup cap fails open and logs when KV errors", async () => {
+  const kv = {
+    async get() {
+      throw new Error("kv unavailable");
+    },
+    async put() {
+      throw new Error("kv unavailable");
+    },
+  };
+  const capEnv = { ...env, DAILY_SIGNUP_CAP: "1", SIGNUP_CAP_KV: kv };
+  const errors = [];
+  const originalError = console.error;
+  console.error = (...args) => errors.push(args.join(" "));
+  try {
+    const fetchImpl = mockFetch([{ status: 201, body: { status: "pending" } }]);
+    const response = await handleRequest(makeRequest(), capEnv, fetchImpl);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).state, "confirmation_sent");
+    assert.ok(errors.some((line) => line.includes("signup_cap_kv_failed")));
+  } finally {
+    console.error = originalError;
+  }
 });
 
 test("finds the TireSwap reminders list by name when no list ID is configured", async () => {
@@ -1039,11 +1302,15 @@ test("public subscribe still returns confirmation_sent and stores no token when 
   assert.equal("UpdateToken" in sent.fields, false);
 });
 
-test("wrangler config disables workers_dev, removes localhost origins, and binds rate limiting", async () => {
+test("wrangler config disables workers_dev, removes localhost origins, and binds rate limiting and signup cap KV", async () => {
   const config = await readFile(new URL("../wrangler.toml", import.meta.url), "utf8");
   assert.match(config, /^workers_dev\s*=\s*false$/m);
   assert.match(config, /^\[\[ratelimits\]\]$/m);
   assert.match(config, /^name\s*=\s*"RATE_LIMITER"$/m);
+  assert.match(config, /^\[\[kv_namespaces\]\]$/m);
+  assert.match(config, /^binding\s*=\s*"SIGNUP_CAP_KV"$/m);
+  assert.match(config, /^id\s*=\s*"[0-9a-f]{32}"$/m);
+  assert.match(config, /^DAILY_SIGNUP_CAP\s*=\s*"200"$/m);
   assert.doesNotMatch(config, /localhost/);
   const allowedLine = config
     .split("\n")
