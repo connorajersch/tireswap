@@ -272,8 +272,8 @@ async function handleUpdateRequest({ request, env, fetchImpl, input, cors, save 
     return json({ error: "not_configured" }, 500, cors);
   }
 
-  const email = await verifyUpdateToken(token, env.UPDATE_TOKEN_SECRET);
-  if (!email) {
+  const contactId = await verifyUpdateToken(token, env.UPDATE_TOKEN_SECRET);
+  if (!contactId) {
     return json({ error: "invalid_token" }, 400, cors);
   }
 
