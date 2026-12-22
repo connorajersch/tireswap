@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { handleRequest, memoryRateLimited } from "../src/index.js";
 import { md5Hex } from "../src/md5.js";
-import { signUpdateToken } from "../src/update-token.js";
+import { signUpdateToken, verifyUpdateToken } from "../src/update-token.js";
 
 const TURNSTILE_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
@@ -1143,6 +1143,7 @@ test("update accepts a token issued for a different case and clears an omitted d
     {
       status: 200,
       body: {
+        email_address: "Driver@Example.com",
         status: "subscribed",
         fields: { City: "Toronto", Province: "ON" },
       },
@@ -1173,14 +1174,94 @@ test("update accepts a token issued for a different case and clears an omitted d
   });
 });
 
-test("rejects forged and tampered update tokens before calling EmailOctopus", async () => {
+test("update tokens are v2 contact-id tokens that do not contain the email", async () => {
+  const email = "driver@example.com";
+  const token = await signUpdateToken(email, env.UPDATE_TOKEN_SECRET);
+  const contactId = md5Hex(email);
+  assert.match(token, /^v2\.[0-9a-f]{32}\.[A-Za-z0-9_-]+$/);
+  assert.equal(token.split(".")[1], contactId);
+  assert.equal(token.includes(email), false);
+  assert.equal(token.includes("driver"), false);
+  assert.equal(token.includes("example.com"), false);
+  assert.equal(
+    token.includes(btoa(email).replace(/=+$/, "")),
+    false,
+  );
+  assert.equal(await verifyUpdateToken(token, env.UPDATE_TOKEN_SECRET), contactId);
+  assert.equal(await verifyUpdateToken(token, "wrong-secret"), null);
+  assert.equal(await verifyUpdateToken(token, ""), null);
+  assert.equal(
+    await signUpdateToken(" Driver@Example.com ", env.UPDATE_TOKEN_SECRET),
+    token,
+  );
+});
+
+test("update lookup reads the email address from the contact response", async () => {
+  const token = await signUpdateToken("driver@example.com", env.UPDATE_TOKEN_SECRET);
+  const contactId = md5Hex("driver@example.com");
+  const fetchImpl = mockFetch([
+    {
+      status: 200,
+      body: {
+        id: contactId,
+        email_address: "Driver@Example.com",
+        status: "subscribed",
+        fields: { City: "Ottawa", Province: "ON" },
+      },
+    },
+  ]);
+  const response = await handleRequest(
+    makeRequest({ token }, { path: "/update/lookup" }),
+    env,
+    fetchImpl,
+  );
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.email, "driver@example.com");
+  const contactUrl = `https://api.emailoctopus.com/lists/list-1/contacts/${contactId}`;
+  assert.equal(fetchImpl.emailOctopusCalls()[0].url, contactUrl);
+  assert.equal(contactUrl.includes("driver@example.com"), false);
+});
+
+test("update rejects a contact whose email address does not match the token contact id", async () => {
+  const token = await signUpdateToken("driver@example.com", env.UPDATE_TOKEN_SECRET);
+  const fetchImpl = mockFetch([
+    {
+      status: 200,
+      body: {
+        email_address: "victim@example.com",
+        status: "subscribed",
+        fields: { City: "Ottawa", Province: "ON" },
+      },
+    },
+  ]);
+  const response = await handleRequest(
+    makeRequest({ token }, { path: "/update/lookup" }),
+    env,
+    fetchImpl,
+  );
+
+  assert.equal(response.status, 502);
+  assert.equal((await response.json()).error, "email_service_unavailable");
+});
+
+test("rejects forged, tampered, and legacy v1 update tokens before calling EmailOctopus", async () => {
   const valid = await signUpdateToken("driver@example.com", env.UPDATE_TOKEN_SECRET);
   const [, , mac] = valid.split(".");
-  const tamperedPayload = `v1.${btoa("victim@example.com").replace(/=+$/, "")}.${mac}`;
+  const tamperedPayload = `v2.${md5Hex("victim@example.com")}.${mac}`;
+  const legacyEmail = btoa("driver@example.com")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+  const legacyV1 = `v1.${legacyEmail}.${mac}`;
   for (const token of [
     "not-a-token",
     `${valid}x`,
     tamperedPayload,
+    legacyV1,
+    `v2.${md5Hex("driver@example.com").toUpperCase()}.${mac}`,
+    `v2.${md5Hex("driver@example.com")}`,
     await signUpdateToken("driver@example.com", "wrong-secret"),
   ]) {
     const fetchImpl = mockFetch([]);

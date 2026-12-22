@@ -60,7 +60,7 @@ Check your current dates:
 https://tireswap.app/
 
 If you've moved or want different dates, update your reminder here:
-https://tireswap.app/update?token={{UpdateToken}}
+https://tireswap.app/update#token={{UpdateToken}}
 
 TireSwap
 {{SenderInfo}}
@@ -88,7 +88,7 @@ Check your current dates:
 https://tireswap.app/
 
 If you've moved or want different dates, update your reminder here:
-https://tireswap.app/update?token={{UpdateToken}}
+https://tireswap.app/update#token={{UpdateToken}}
 
 TireSwap
 {{SenderInfo}}
@@ -101,8 +101,13 @@ Unsubscribe: {{UnsubscribeURL}}
 
 - Create the Worker secret `UPDATE_TOKEN_SECRET` (any long random string, for example
   `openssl rand -base64 48`) before deploying the Worker. It signs the email-bound update
-  tokens used by the `/update` page. Changing the secret invalidates every old update
-  link.
+  tokens used by the `/update` page. The token payload is the EmailOctopus contact id
+  (MD5 of the lowercase email), not the email address itself, and reminder links must put
+  it in the URL fragment (`#token=...`) rather than the query string. Changing the secret
+  invalidates every old update link.
+- The `UpdateToken` custom field stores `v2.<contactId>.<signature>`. Legacy `v1` tokens
+  that embedded a base64url email address are rejected, so re-run the backfill after
+  deploying the token format change to refresh existing subscribers' links.
 - Create the `UpdateToken` text custom field in the TireSwap reminders list before
   deploying the Worker change. New signups get an `UpdateToken` automatically. After the
   field exists, run `cd worker && EMAILOCTOPUS_API_KEY=... UPDATE_TOKEN_SECRET=... node
@@ -116,7 +121,9 @@ Unsubscribe: {{UnsubscribeURL}}
   `City`, `Province`, `SpringDate`, and `FallDate` and never changes status.
 - The update link is deterministic per email and has no expiry so it still works whenever
   a subscriber opens an old reminder. Treat it as sensitive as an unsubscribe link; do
-  not post it publicly.
+  not post it publicly. The `/update` page reads the token from the URL fragment and
+  removes the fragment with `history.replaceState`; Umami analytics is not loaded on
+  `/update` and is configured with `data-exclude-hash="true"` for the rest of the site.
 - EmailOctopus Pro's `{{ProfileURL}}` subscriber profile page is an alternative if you
   are on a Pro plan and make the City, Province, and date fields editable there. The
   signed update link above works without a Pro plan and is the default path.

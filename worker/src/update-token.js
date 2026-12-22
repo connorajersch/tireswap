@@ -1,14 +1,19 @@
 // Signed, email-bound update tokens for reminder subscribers.
 //
-// Tokens are stateless: `v1.<base64url(email)>.<base64url(HMAC-SHA256)>`. The
-// HMAC key is the Worker secret UPDATE_TOKEN_SECRET, so only the Worker (and
-// an operator running the backfill script with the same secret) can mint or
-// verify a token. The token is deterministic per email, which lets reminder
-// emails carry a stable link without server-side storage.
+// Tokens are stateless: `v2.<contactId>.<base64url(HMAC-SHA256(contactId))>`.
+// contactId is the EmailOctopus contact id, the lowercase hex MD5 of the
+// normalized email address. The token does not contain the email address
+// itself: the Worker looks up the contact by id and reads `email_address` from
+// EmailOctopus. The HMAC key is the Worker secret UPDATE_TOKEN_SECRET, so only
+// the Worker (and an operator running the backfill script with the same secret)
+// can mint or verify a token. The token is deterministic per email, which lets
+// reminder emails carry a stable link without server-side storage.
+
+import { md5Hex } from "./md5.js";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const CONTACT_ID_RE = /^[0-9a-f]{32}$/;
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
 
 function base64UrlEncode(bytes) {
   let binary = "";
@@ -38,7 +43,7 @@ function base64UrlDecode(text) {
   }
 }
 
-async function hmacBytes(email, secret) {
+async function hmacBytes(payload, secret) {
   if (typeof secret !== "string" || secret === "") {
     throw new Error("update_token_secret_missing");
   }
@@ -49,7 +54,7 @@ async function hmacBytes(email, secret) {
     false,
     ["sign"],
   );
-  const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(email));
+  const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(payload));
   return new Uint8Array(signature);
 }
 
@@ -66,36 +71,31 @@ export async function signUpdateToken(email, secret) {
   if (!isValidEmail(normalized)) {
     throw new Error("invalid_email");
   }
-  const mac = await hmacBytes(normalized, secret);
-  return `v1.${base64UrlEncode(encoder.encode(normalized))}.${base64UrlEncode(mac)}`;
+  const contactId = md5Hex(normalized);
+  const mac = await hmacBytes(contactId, secret);
+  return `v2.${contactId}.${base64UrlEncode(mac)}`;
 }
 
-// Returns the normalized email bound to a valid token, or null if the token is
-// malformed, forged, or signed with a different secret.
+// Returns the EmailOctopus contact id bound to a valid token, or null if the
+// token is malformed, a legacy v1 email-bearing token, forged, or signed with a
+// different secret.
 export async function verifyUpdateToken(token, secret) {
   if (typeof token !== "string" || typeof secret !== "string" || secret === "") {
     return null;
   }
   const parts = token.trim().split(".");
-  if (parts.length !== 3 || parts[0] !== "v1") {
+  if (parts.length !== 3 || parts[0] !== "v2") {
     return null;
   }
-  const emailBytes = base64UrlDecode(parts[1]);
+  const contactId = parts[1];
+  if (!CONTACT_ID_RE.test(contactId)) {
+    return null;
+  }
   const suppliedMac = base64UrlDecode(parts[2]);
-  if (!emailBytes || !suppliedMac) {
+  if (!suppliedMac) {
     return null;
   }
-  let email;
-  try {
-    email = decoder.decode(emailBytes);
-  } catch {
-    return null;
-  }
-  email = normalizeEmail(email);
-  if (!isValidEmail(email)) {
-    return null;
-  }
-  const expectedMac = await hmacBytes(email, secret);
+  const expectedMac = await hmacBytes(contactId, secret);
   if (expectedMac.length !== suppliedMac.length) {
     return null;
   }
@@ -103,5 +103,5 @@ export async function verifyUpdateToken(token, secret) {
   for (let index = 0; index < expectedMac.length; index += 1) {
     difference |= expectedMac[index] ^ suppliedMac[index];
   }
-  return difference === 0 ? email : null;
+  return difference === 0 ? contactId : null;
 }

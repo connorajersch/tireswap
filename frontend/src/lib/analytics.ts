@@ -49,8 +49,14 @@ const flush = (): void => {
   queue = [];
 };
 
+export const isAnalyticsExcludedPath = (pathname: string): boolean =>
+  /(?:^|\/)update\/?$/.test(pathname);
+
 export const initAnalytics = (): void => {
   if (typeof window === "undefined" || !import.meta.env.PROD) {
+    return;
+  }
+  if (isAnalyticsExcludedPath(window.location.pathname)) {
     return;
   }
 
@@ -71,6 +77,7 @@ export const initAnalytics = (): void => {
   script.dataset.websiteId = websiteId;
   script.dataset.domains = domains;
   script.dataset.excludeSearch = "true";
+  script.dataset.excludeHash = "true";
   script.dataset.doNotTrack = "true";
   script.addEventListener("load", flush, { once: true });
   document.head.appendChild(script);
