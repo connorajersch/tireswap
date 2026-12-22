@@ -153,8 +153,13 @@ class Resolver:
             if place and place.municipality:
                 self.by_municipality[place.municipality].append(town)
 
-    def nearby(self, lat: float, lon: float) -> list[Town]:
-        ranked = sorted((km_between(lat, lon, t.lat, t.lon), t) for t in self.towns)
+    def nearby(self, province: str, lat: float, lon: float) -> list[Town]:
+        """The closest towns in the same province, since winter tire rules differ."""
+        ranked = sorted(
+            (km_between(lat, lon, t.lat, t.lon), t)
+            for t in self.towns
+            if t.province == province
+        )
         return [town for km, town in ranked[:NEARBY_COUNT] if km <= MAX_NEARBY_KM]
 
     def locate(self, province: str, name: str, lat: float, lon: float, limit: float):
@@ -174,11 +179,11 @@ class Resolver:
         towns = self.by_municipality.get(place.municipality, [])
         return max(towns, key=lambda t: t.population, default=None)
 
-    def towns_around(self, place: Place, area: Town | None) -> list[Town]:
+    def towns_around(self, province: str, place: Place, area: Town | None) -> list[Town]:
         """Its municipality, then the closest towns, else the postal area itself."""
         home = self.municipality_town(place)
         found = [home] if home else []
-        found += [t for t in self.nearby(place.lat, place.lon) if t not in found]
+        found += [t for t in self.nearby(province, place.lat, place.lon) if t not in found]
         return found[:NEARBY_COUNT] or ([area] if area else [])
 
 
@@ -207,7 +212,7 @@ def urban_area(resolver: Resolver, area: Town | None, codes: list[tuple]) -> lis
         found = resolver.locate(province, name, lat, lon, limit)
         if isinstance(found, Place):
             found = resolver.municipality_town(found)
-        found = found or next(iter(resolver.nearby(lat, lon)), None)
+        found = found or next(iter(resolver.nearby(province, lat, lon)), None)
         if found:
             counts[found] += len(members)
 
@@ -229,7 +234,8 @@ def rural_area(
     for (province, name), (members, lat, lon) in group_by_name(codes).items():
         found = resolver.locate(province, name, lat, lon, MAX_RURAL_KM)
         if found:
-            located.append((found, members, km_between(lat, lon, found.lat, found.lon)))
+            km = km_between(lat, lon, found.lat, found.lon)
+            located.append((province, found, members, km))
     if not located:
         return [], {}
 
@@ -237,14 +243,14 @@ def rural_area(
     exact: set[Town] = set()
     around: set[Town] = set()
     by_code: dict[str, list[Town]] = {}
-    for found, members, km in located:
+    for province, found, members, km in located:
         if km > limit:
             continue
         if isinstance(found, Town):
             towns = [found]
             exact.add(found)
         else:
-            towns = resolver.towns_around(found, area)
+            towns = resolver.towns_around(province, found, area)
             around.update(towns[:1])
         for code in members:
             # A few codes serve two towns; offer both.

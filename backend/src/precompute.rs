@@ -607,6 +607,20 @@ mod tests {
         for loc in locations.iter().filter(|loc| !loc.postal_code.is_empty()) {
             assert!(codes.contains_key(&loc.postal_code), "{}", loc.postal_code);
         }
+
+        // Winter tire rules differ by province, so a code must not lead across a border.
+        // K1A is federal offices on both sides of the Ottawa River.
+        let province_of = |id: &str| {
+            let loc = locations.iter().find(|loc| loc.id == id).unwrap();
+            loc.province.as_str()
+        };
+        for (code, ids) in codes.iter().filter(|(code, _)| *code != "K1A") {
+            let first = province_of(&ids[0]);
+            assert!(ids.iter().all(|id| province_of(id) == first), "{code}");
+            if code.starts_with(['G', 'H', 'J']) {
+                assert_eq!(first, "QC", "{code}");
+            }
+        }
     }
 
     #[test]
