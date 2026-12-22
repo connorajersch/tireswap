@@ -334,11 +334,6 @@ const EmailReminders = ({
           </p>
         )}
 
-        <p className="email-note">
-          New addresses get a confirmation email first. If you&apos;re already subscribed,
-          use the update link in your reminder email to change your city or dates.
-        </p>
-
         <button type="submit" className="email-submit" disabled={submitting}>
           {submitting ? "Sending..." : "Email me these dates"}
         </button>
