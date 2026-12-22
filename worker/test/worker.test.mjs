@@ -937,7 +937,11 @@ test("daily signup cap only counts valid confirmation requests", async () => {
   const updateFetch = mockFetch([
     {
       status: 200,
-      body: { status: "subscribed", fields: { City: "Toronto", Province: "ON" } },
+      body: {
+        email_address: "driver@example.com",
+        status: "subscribed",
+        fields: { City: "Toronto", Province: "ON" },
+      },
     },
   ]);
   const update = await handleRequest(
