@@ -13,12 +13,11 @@ name = "RATE_LIMITER"
 namespace_id = "1001"
 simple = { limit = 10, period = 60 }
 
-# Cross-instance daily signup counter. Create it once with
-#   npx wrangler kv namespace create SIGNUP_CAP_KV
-# and replace the placeholder id below with the namespace id Wrangler prints.
+# Cross-instance daily signup counter (created in the Cloudflare account with
+#   npx wrangler kv namespace create SIGNUP_CAP_KV).
 [[kv_namespaces]]
 binding = "SIGNUP_CAP_KV"
-id = "REPLACE_WITH_SIGNUP_CAP_KV_NAMESPACE_ID"
+id = "28a81bbe89754d05ba580399bc1b2e7f"
 
 [vars]
 ALLOWED_ORIGINS = "https://tireswap.app,https://www.tireswap.app"

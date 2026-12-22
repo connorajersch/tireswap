@@ -1305,7 +1305,7 @@ test("wrangler config disables workers_dev, removes localhost origins, and binds
   assert.match(config, /^name\s*=\s*"RATE_LIMITER"$/m);
   assert.match(config, /^\[\[kv_namespaces\]\]$/m);
   assert.match(config, /^binding\s*=\s*"SIGNUP_CAP_KV"$/m);
-  assert.match(config, /^id\s*=\s*"REPLACE_WITH_SIGNUP_CAP_KV_NAMESPACE_ID"$/m);
+  assert.match(config, /^id\s*=\s*"[0-9a-f]{32}"$/m);
   assert.match(config, /^DAILY_SIGNUP_CAP\s*=\s*"200"$/m);
   assert.doesNotMatch(config, /localhost/);
   const allowedLine = config
