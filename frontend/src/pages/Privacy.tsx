@@ -9,7 +9,7 @@ const Privacy = () => {
     <section className="privacy">
       <div className="privacy-inner">
         <h1>Privacy Policy</h1>
-        <p className="privacy-updated">Last updated: December 21, 2026</p>
+        <p className="privacy-updated">Last updated: December 22, 2026</p>
 
         <p>
           TireSwap is a free tool that recommends when to switch between summer and winter
@@ -24,8 +24,10 @@ const Privacy = () => {
             events we send contain an event name, a city identifier (for example,
             c-6167865), province, whether the search was by city or postal code, and
             details about the action, such as the calendar export method, which reminder
-            seasons you selected, or the signup response state. We do not send your postal
-            code, precise location, search query, email address, or account details.
+            seasons you selected, or the signup response state. Pageviews include the page
+            address, which names the city on city pages (for example, /on/windsor/). We do
+            not send your postal code, precise location, search query, email address, or
+            account details.
           </p>
           <p>
             Search runs in your browser against a bundled location list, so your search

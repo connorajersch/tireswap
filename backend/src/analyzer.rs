@@ -1,7 +1,8 @@
+use crate::aggregator::WINDOW_YEARS;
 use crate::db::Database;
 use crate::nearest::{NearestStationFinder, StationWithDistance};
 use crate::stats::{SEASON_SUMMER, SEASON_WINTER, StoredOutlier};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Distance floor for station weights: `weight = 1 / (distance_km + 25)`. The floor
 /// keeps the nearest stations roughly balanced when they are all close together.
@@ -23,6 +24,16 @@ pub struct Recommendation {
     pub data_years: DataYearsStats,
     /// Outlier years excluded from the station typical dates, collapsed by season and year.
     pub outliers: Vec<Outlier>,
+    /// What each year of the analysis window looked like here, newest first.
+    pub years: Vec<YearDates>,
+}
+
+/// One year's swap dates, averaged across the nearby stations ("Month Day").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct YearDates {
+    pub year: i64,
+    pub switch_to_summer: Option<String>,
+    pub switch_to_winter: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +101,7 @@ impl<'a> Analyzer<'a> {
         let mut summer_stations_with_data = 0;
         let mut winter_stations_with_data = 0;
         let mut outlier_groups: HashMap<(u8, i64), Outlier> = HashMap::new();
+        let mut yearly: BTreeMap<i64, YearlyPoints> = BTreeMap::new();
 
         for station in &nearest_stations {
             match self.db.get_data_by_station(station.id) {
@@ -104,6 +116,17 @@ impl<'a> Analyzer<'a> {
                             winter_stations_with_data += 1;
                         }
                         collect_outliers(data.outliers.as_deref(), &mut outlier_groups);
+
+                        let since_year = data.year - (WINDOW_YEARS - 1);
+                        for row in self.db.get_yearly_data(station.id, since_year)? {
+                            let points = yearly.entry(row.year).or_default();
+                            if let Some(date) = row.switch_to_summer {
+                                points.summer.push((date, station.distance_km));
+                            }
+                            if let Some(date) = row.switch_to_winter {
+                                points.winter.push((date, station.distance_km));
+                            }
+                        }
                     }
                 }
                 Err(_) => continue,
@@ -117,6 +140,8 @@ impl<'a> Analyzer<'a> {
         let mut outliers: Vec<Outlier> = outlier_groups.into_values().collect();
         outliers.sort_by_key(|outlier| (outlier.season as u8, std::cmp::Reverse(outlier.year)));
 
+        let years = summarize_years(&yearly, nearest_stations.len());
+
         Ok(Recommendation {
             switch_to_summer,
             switch_to_winter,
@@ -129,8 +154,40 @@ impl<'a> Analyzer<'a> {
             winter_stations_with_data,
             data_years,
             outliers,
+            years,
         })
     }
+}
+
+/// `(date, distance_km)` pairs from every nearby station for one year.
+#[derive(Default)]
+struct YearlyPoints {
+    summer: Vec<(String, f64)>,
+    winter: Vec<(String, f64)>,
+}
+
+/// Average each year across stations with the usual distance weights, newest first.
+///
+/// These describe what happened, so years left out of a station's typical date still
+/// count. A season reported by fewer than half the stations is left blank.
+fn summarize_years(yearly: &BTreeMap<i64, YearlyPoints>, stations: usize) -> Vec<YearDates> {
+    let average = |dates: &[(String, f64)]| {
+        if dates.len() * 2 < stations {
+            return None;
+        }
+        calculate_average_date(dates)
+    };
+
+    yearly
+        .iter()
+        .rev()
+        .map(|(year, points)| YearDates {
+            year: *year,
+            switch_to_summer: average(&points.summer),
+            switch_to_winter: average(&points.winter),
+        })
+        .filter(|year| year.switch_to_summer.is_some() || year.switch_to_winter.is_some())
+        .collect()
 }
 
 /// Parse a station's stored outlier JSON and merge its entries across stations.
@@ -487,6 +544,69 @@ mod tests {
                 deviation_days: -22,
                 stations_affected: 1,
             }
+        );
+    }
+
+    #[test]
+    fn test_analyze_reports_each_year_in_the_window() {
+        let db = Database::new_in_memory().unwrap();
+        db.initialize_schema().unwrap();
+        // Two stations at the same spot, so both weigh the same.
+        for id in 1..=2 {
+            db.insert_station(id, &format!("Station {id}"), -79.4, 43.7, None, None)
+                .unwrap();
+            db.upsert_data(id, 2026, Some("2023-04-20"), Some("2023-11-05"), None)
+                .unwrap();
+        }
+        db.upsert_yearly_data(1, 2026, Some("2026-04-10"), None)
+            .unwrap();
+        db.upsert_yearly_data(2, 2026, Some("2026-04-20"), None)
+            .unwrap();
+        db.upsert_yearly_data(1, 2025, Some("2025-04-24"), Some("2025-11-08"))
+            .unwrap();
+        // Outside the six-year window that ends in 2026.
+        db.upsert_yearly_data(1, 2020, Some("2020-04-01"), Some("2020-11-01"))
+            .unwrap();
+
+        let analyzer = Analyzer::new(&db).unwrap();
+        let rec = analyzer.analyze(43.7, -79.4, 2).unwrap();
+
+        assert_eq!(
+            rec.years,
+            vec![
+                YearDates {
+                    year: 2026,
+                    switch_to_summer: Some("April 15".to_string()),
+                    switch_to_winter: None,
+                },
+                YearDates {
+                    year: 2025,
+                    switch_to_summer: Some("April 24".to_string()),
+                    switch_to_winter: Some("November 8".to_string()),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn test_summarize_years_blanks_seasons_most_stations_miss() {
+        let mut yearly = BTreeMap::new();
+        yearly.insert(
+            2025,
+            YearlyPoints {
+                summer: vec![("2025-04-10".to_string(), 5.0); 3],
+                winter: vec![("2025-11-10".to_string(), 5.0); 2],
+            },
+        );
+        yearly.insert(2026, YearlyPoints::default());
+
+        assert_eq!(
+            summarize_years(&yearly, 5),
+            vec![YearDates {
+                year: 2025,
+                switch_to_summer: Some("April 10".to_string()),
+                switch_to_winter: None,
+            }]
         );
     }
 }

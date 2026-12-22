@@ -10,7 +10,7 @@ const tsFiles = ["**/*.{ts,tsx}"];
 
 export default [
   {
-    ignores: ["dist/**", "node_modules/**"],
+    ignores: ["dist/**", "dist-prerender/**", "node_modules/**"],
   },
   js.configs.recommended,
   ...tseslint.configs["flat/recommended"].map((config) => ({

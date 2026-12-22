@@ -6,6 +6,7 @@ import {
   type SearchApiResponse,
   type SearchLocation,
 } from "./types";
+import { cityPath } from "../lib/cityPages";
 
 type LocationIndex = {
   version: number;
@@ -171,6 +172,7 @@ export const toSearchLocation = (entry: IndexEntry): SearchLocation => ({
   lon: entry.lon,
   source: "static",
   data_id: entry.id,
+  path: cityPath(entry),
 });
 
 /** Look up one indexed location by its data id (e.g. "c-6167865"); null when unknown. */
@@ -285,6 +287,11 @@ const nearestLocation = (
     }
   }
   return best;
+};
+
+/** Use a result that came with the page instead of fetching it. */
+export const primeResult = (id: string, data: OptimalDatesResponse): void => {
+  resultCache.set(id, Promise.resolve(data));
 };
 
 const fetchResult = (id: string): Promise<OptimalDatesResponse> => {

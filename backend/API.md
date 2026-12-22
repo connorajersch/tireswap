@@ -169,7 +169,11 @@ Get recommended tire swap dates for a specific location based on historical weat
         "stations_affected": 1
       }
     ]
-  }
+  },
+  "years": [
+    { "year": 2026, "switch_to_summer": "April 12", "switch_to_winter": "November 2" },
+    { "year": 2025, "switch_to_summer": "April 18", "switch_to_winter": null }
+  ]
 }
 ```
 
@@ -183,6 +187,7 @@ Get recommended tire swap dates for a specific location based on historical weat
 - `stations`: Station metadata including list and distance summary
 - `quality`: Coverage and data-quality metrics
 - `quality.outliers`: Outlier years left out of the recommendation, collapsed by season and year. Each entry has `season` (`summer` or `winter`), `year`, `date` (the excluded year's switch date, "Month Day"), `deviation_days` (signed days from that station's typical date, positive means later) and `stations_affected`. Empty when no outliers were excluded.
+- `years`: Swap dates for each year of the six-year window, newest first, averaged across the stations with the same distance weights. Outlier years are included, because this describes what happened. A season is null when fewer than half the stations have a date for it.
 
 **Outlier handling:** for each station and season, yearly switch dates that are more than 21 calendar days from the station median are excluded from the typical date when at least four years are available and at least three remain. The excluded years are reported in `quality.outliers` so the recommendation reflects a typical year while the unusual ones stay visible.
 

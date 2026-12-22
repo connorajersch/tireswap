@@ -52,6 +52,8 @@ pub struct OptimalDatesResponse {
     pub stations_analyzed: usize,
     pub stations: StationMeta,
     pub quality: QualitySummary,
+    /// Swap dates of each year in the analysis window, newest first.
+    pub years: Vec<YearSummary>,
 }
 
 impl From<Recommendation> for OptimalDatesResponse {
@@ -83,6 +85,15 @@ impl From<Recommendation> for OptimalDatesResponse {
                 stations_affected: outlier.stations_affected,
             })
             .collect();
+        let years = rec
+            .years
+            .into_iter()
+            .map(|year| YearSummary {
+                year: year.year,
+                switch_to_summer: year.switch_to_summer,
+                switch_to_winter: year.switch_to_winter,
+            })
+            .collect();
 
         Self {
             latitude: rec.latitude,
@@ -112,6 +123,7 @@ impl From<Recommendation> for OptimalDatesResponse {
                 },
                 outliers,
             },
+            years,
         }
     }
 }
@@ -184,6 +196,13 @@ pub struct QualitySummary {
     pub winter: SeasonalQuality,
     pub data_years: DataYearsSummary,
     pub outliers: Vec<OutlierSummary>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct YearSummary {
+    pub year: i64,
+    pub switch_to_summer: Option<String>,
+    pub switch_to_winter: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

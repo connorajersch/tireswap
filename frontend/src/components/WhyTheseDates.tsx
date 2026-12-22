@@ -1,12 +1,15 @@
 import { forwardRef } from "react";
 import { Link } from "react-router-dom";
 import { type OptimalDatesResponse, dataMode } from "../api/client";
+import { type CityLink, provinceName, provincePath } from "../lib/cityPages";
 import { ruleForProvince } from "../lib/rules";
 
 type WhyTheseDatesProps = {
   city: string;
   province: string | null;
   data: OptimalDatesResponse;
+  /** Other city pages to link to; empty away from the city pages. */
+  nearby: CityLink[];
 };
 
 /** Kilometres per tread block, so the longest bar stays around 20 blocks. */
@@ -17,12 +20,13 @@ const blockSize = (longest: number): number =>
 const BLOCK_PX = 17;
 
 const WhyTheseDates = forwardRef<HTMLElement, WhyTheseDatesProps>(
-  ({ city, province, data }, ref) => {
+  ({ city, province, data, nearby }, ref) => {
     const { list, distance_km: distance, returned } = data.stations;
     const { summer, winter, data_years: years, outliers } = data.quality;
     const usable = Math.min(summer.stations_with_data, winter.stations_with_data);
     const block = blockSize(distance.max ?? 0);
     const rule = ruleForProvince(province);
+    const byYear = data.years ?? [];
     const dates = [data.switch_to_summer, data.switch_to_winter].filter(Boolean);
 
     return (
@@ -87,6 +91,29 @@ const WhyTheseDates = forwardRef<HTMLElement, WhyTheseDatesProps>(
             </div>
 
             <div className="notes">
+              {byYear.length > 0 && (
+                <div>
+                  <h3>Year by year</h3>
+                  <table className="years">
+                    <thead>
+                      <tr>
+                        <th scope="col">Year</th>
+                        <th scope="col">Spring swap</th>
+                        <th scope="col">Fall swap</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {byYear.map((year) => (
+                        <tr key={year.year}>
+                          <th scope="row">{year.year}</th>
+                          <td>{year.switch_to_summer ?? "No date"}</td>
+                          <td>{year.switch_to_winter ?? "No date"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
               <div>
                 <h3>Odd years</h3>
                 {outliers.length === 0 ? (
@@ -122,6 +149,26 @@ const WhyTheseDates = forwardRef<HTMLElement, WhyTheseDatesProps>(
               )}
             </div>
           </div>
+
+          {nearby.length > 0 && (
+            <nav className="nearby" aria-label="Nearby cities">
+              <h3>Nearby cities</h3>
+              <ul className="city-links">
+                {nearby.map(({ name, path }) => (
+                  <li key={path}>
+                    <Link to={path}>{name}</Link>
+                  </li>
+                ))}
+                {province && (
+                  <li>
+                    <Link to={provincePath(province)}>
+                      All of {provinceName(province)}
+                    </Link>
+                  </li>
+                )}
+              </ul>
+            </nav>
+          )}
 
           {dataMode === "static" && (
             <div className="explore-banner">

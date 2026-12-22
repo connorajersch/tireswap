@@ -5,6 +5,7 @@ import AppFooter from "../components/AppFooter";
 import ExplorePanel from "../components/ExplorePanel";
 import SearchBox from "../components/SearchBox";
 import SoundButton from "../components/SoundButton";
+import { pathKind } from "../lib/cityPages";
 import { formatDay } from "../lib/dates";
 import { type Place, placeFromLocation, resultsPath } from "../lib/place";
 import { WheelEngine, type WheelPage } from "../lib/wheel";
@@ -14,7 +15,7 @@ import { ShellContext, useWheelState } from "../lib/wheelContext";
 const exploreEnabled = dataMode === "static";
 
 const pageFor = (pathname: string): WheelPage => {
-  if (pathname === "/results") {
+  if (pathname === "/results" || pathKind(pathname) === "city") {
     return "swap";
   }
   return pathname === "/explore" ? "explore" : "landing";
@@ -63,6 +64,7 @@ const AppLayout = () => {
   const page = pageFor(pathname);
   const privacy = pathname === "/privacy";
   const update = pathname === "/update";
+  const province = pathKind(pathname) === "province";
   const [wheel] = useState(() => new WheelEngine());
   const [place, setPlace] = useState<Place | null>(null);
   const shell = useMemo(() => ({ wheel, place, setPlace }), [wheel, place]);
@@ -79,7 +81,7 @@ const AppLayout = () => {
   return (
     <ShellContext.Provider value={shell}>
       <div
-        className={`app page-${page}${privacy ? " page-privacy" : ""}${update ? " page-update" : ""}`}
+        className={`app page-${page}${privacy ? " page-privacy" : ""}${update ? " page-update" : ""}${province ? " page-province" : ""}`}
       >
         <div className="stage">
           <WheelCanvas wheel={wheel} />
@@ -98,7 +100,9 @@ const AppLayout = () => {
           <nav className="app-nav">
             <NavLink
               to={place ? resultsPath(place) : "/"}
-              className={page === "explore" || privacy || update ? "" : "is-current"}
+              className={
+                page === "explore" || privacy || update || province ? "" : "is-current"
+              }
               end
             >
               My swap
@@ -112,7 +116,7 @@ const AppLayout = () => {
               </NavLink>
             )}
           </nav>
-          {page !== "landing" && (
+          {(page !== "landing" || province) && (
             <SearchBox
               variant="header"
               onPick={(location) => {
