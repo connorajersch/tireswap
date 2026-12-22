@@ -52,6 +52,16 @@ Cloudflare Worker that accepts email reminder signups from `tireswap.app` and cr
 
    The API key is account-wide. Never commit it or put it in frontend code.
 
+   Optionally configure where the daily signup cap alert is posted (see below):
+
+   ```bash
+   npx wrangler secret put SIGNUP_ALERT_WEBHOOK_URL
+   ```
+
+   The URL must be `https://`. Any JSON webhook works (for example an ntfy.sh topic
+   URL or a chat service webhook); the Worker POSTs a small JSON body once per UTC day
+   when the cap is first reached.
+
 5. Add a text custom field named `UpdateToken` (merge tag `UpdateToken`) to the TireSwap
    reminders list in EmailOctopus before deploying. New signups store a signed update
    token in it, and reminder templates link to
@@ -64,15 +74,12 @@ Cloudflare Worker that accepts email reminder signups from `tireswap.app` and cr
 
    See `scripts/backfill-update-tokens.mjs`; pass `-- --dry-run` to preview.
 
-6. Create the KV namespace for the cross-instance daily signup cap, then replace the
-   placeholder `id` in the `[[kv_namespaces]]` binding in `wrangler.toml`:
-
-   ```bash
-   npx wrangler kv namespace create SIGNUP_CAP_KV
-   ```
-
-   The cap defaults to 200 new confirmation requests per UTC day and can be changed with
-   `DAILY_SIGNUP_CAP` in `[vars]`.
+6. The cross-instance daily signup cap uses a SQLite-backed Durable Object bound as
+   `SIGNUP_CAP` in `wrangler.toml`. There is nothing to create by hand: the
+   `[[migrations]]` entry (`new_sqlite_classes = ["SignupCap"]`) provisions the class on
+   the first deploy. SQLite-backed Durable Objects work on the Workers Free plan. The cap
+   defaults to 1000 new contacts per UTC day and can be changed with `DAILY_SIGNUP_CAP`
+   in `[vars]`.
 
 7. Deploy the Worker:
 
@@ -93,15 +100,26 @@ Cloudflare Worker that accepts email reminder signups from `tireswap.app` and cr
 client IP, per Cloudflare data centre). The Worker checks it after route and origin checks
 and before reading the request body, so invalid or oversized requests are rate limited too.
 
-`DAILY_SIGNUP_CAP` caps new confirmation-request signups across all Worker instances for
-the current UTC day. Each verified `/subscribe` request that passes validation increments
-the `SIGNUP_CAP_KV` counter key `signup-cap:YYYY-MM-DD`. Once the count reaches the cap
-(default 200), the Worker returns `429 {"error": "daily_cap_reached"}` and logs a
-`signup_daily_cap_reached date=... count=... cap=...` alert line. Honeypot, invalid,
-health, preflight, and `/update` requests are not counted. KV writes are eventually
-consistent and not atomic, so concurrent requests can overshoot the cap slightly; treat it
-as a best-effort abuse cap and alert. If the KV binding is missing, or if KV errors
-(`signup_cap_kv_failed` is logged), signups proceed without the cap.
+`DAILY_SIGNUP_CAP` caps new contacts created through `/subscribe` across all Worker
+instances for the current UTC day. A single SQLite-backed Durable Object
+(`SignupCap`, binding `SIGNUP_CAP`, object name `daily-signup-cap`) serializes every
+reservation, so concurrent requests cannot overshoot the cap. Each verified `/subscribe`
+request reserves a slot before EmailOctopus is called, and the slot is released again when
+the request does not create a new contact: a duplicate address (EmailOctopus `409`) or a
+failed request leaves the count unchanged. Only successful new contacts count.
+
+Once the count reaches the cap (default 1000), the Worker returns
+`429 {"error": "daily_cap_reached"}` with a `Retry-After` header (seconds until the next
+UTC midnight), and the frontend tells the visitor that today's limit is reached. On the
+first refusal of the day the Worker logs
+`signup_daily_cap_reached date=... count=... cap=...` and, when
+`SIGNUP_ALERT_WEBHOOK_URL` is set, POSTs
+`{"event": "signup_daily_cap_reached", "site": "tireswap.app", "date": ..., "count": ..., "cap": ...}`
+to that URL. Further capped requests that day do not repeat the alert. Honeypot, invalid,
+health, preflight, and `/update` requests are not counted. This is an abuse ceiling, not
+a traffic target, and it does not stop a distributed attack (see the WAF section). If the
+binding is missing or the Durable Object call fails (`signup_cap_unavailable` is logged),
+signups proceed without the cap.
 
 ## WAF rate limit (account-side)
 
@@ -173,7 +191,7 @@ Responses:
   someone else's reminder fields.
 - Error responses use `{"error": "..."}`: `invalid_email`, `invalid_city`,
   `invalid_date`, `no_dates`, `consent_required`, `turnstile_failed`,
-  `rate_limited` (429 with `Retry-After`), `daily_cap_reached` (429),
+  `rate_limited` (429 with `Retry-After`), `daily_cap_reached` (429 with `Retry-After`),
   `request_too_large` (413), `forbidden_origin` (403), `not_configured` (500), and
   `email_service_unavailable` (502).
 

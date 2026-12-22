@@ -1,6 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { trackEvent } from "../lib/analytics";
 import { formatDay, isoDate } from "../lib/dates";
+import { signupErrorMessage } from "../lib/signupErrors";
 
 type EmailRemindersProps = {
   city: string;
@@ -179,29 +180,10 @@ const EmailReminders = ({
       } | null;
 
       if (!response.ok) {
-        if (data?.error === "invalid_email") {
-          setResult({ kind: "error", message: "Enter a valid email address." });
-        } else if (data?.error === "invalid_city") {
-          setResult({
-            kind: "error",
-            message: "We couldn't find that location. Please pick a city and try again.",
-          });
-        } else if (data?.error === "rate_limited") {
-          setResult({
-            kind: "error",
-            message: "Too many attempts. Please wait a few minutes and try again.",
-          });
-        } else if (data?.error === "turnstile_failed") {
-          setResult({
-            kind: "error",
-            message: "Verification failed. Please complete the check and try again.",
-          });
-        } else {
-          setResult({
-            kind: "error",
-            message: "We couldn't send that right now. Please try again.",
-          });
-        }
+        setResult({
+          kind: "error",
+          message: signupErrorMessage(data?.error),
+        });
         resetTurnstile();
         return;
       }

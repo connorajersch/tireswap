@@ -13,12 +13,16 @@ name = "RATE_LIMITER"
 namespace_id = "1001"
 simple = { limit = 10, period = 60 }
 
-# Cross-instance daily signup counter (created in the Cloudflare account with
-#   npx wrangler kv namespace create SIGNUP_CAP_KV).
-[[kv_namespaces]]
-binding = "SIGNUP_CAP_KV"
-id = "28a81bbe89754d05ba580399bc1b2e7f"
+# Durable Object holding the cross-instance daily signup counter. SQLite-backed
+# because Workers Free plan can only create SQLite-backed Durable Objects.
+[[durable_objects.bindings]]
+name = "SIGNUP_CAP"
+class_name = "SignupCap"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SignupCap"]
 
 [vars]
 ALLOWED_ORIGINS = "https://tireswap.app,https://www.tireswap.app"
-DAILY_SIGNUP_CAP = "200"
+DAILY_SIGNUP_CAP = "1000"
