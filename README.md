@@ -1,6 +1,6 @@
 # TireSwap
 
-TireSwap recommends when to swap between summer and winter tires for any Canadian city or postal code. It uses daily temperature records from Environment and Climate Change Canada (ECCC) climate stations. The site runs as static files on GitHub Pages, so there is no server, account, or API key at runtime.
+TireSwap recommends when to swap between summer and winter tires for any Canadian city or postal code. It uses daily temperature records from Environment and Climate Change Canada (ECCC) climate stations. The site runs as static files on Cloudflare, so there is no server, account, or API key at runtime.
 
 Live site: https://tireswap.app/
 
@@ -49,21 +49,26 @@ Component docs: [backend/README.md](backend/README.md), [backend/API.md](backend
 
 ## How the site is built
 
-`.github/workflows/deploy-pages.yml` builds and deploys the live site. It runs on pushes to `main`, on the first of each month (to roll the six-year window forward), and on manual dispatch. The build:
+`.github/workflows/deploy-site.yml` builds and deploys the live site. It runs on pushes to `main`, on the first of each month (to roll the six-year window forward), and on manual dispatch. The build:
 
 1. Compiles the Rust backend, which is used at build time only.
 2. Refreshes the SQLite climate database with `--update-db`. The database is cached between runs, so only new data is downloaded.
 3. Runs `--precompute frontend/public/data`, which analyzes all 3,287 locations and writes `locations.json`, `postal.json`, `map.json`, and `r/<id>.json` (one file per location).
-4. Builds the frontend with `VITE_DATA_MODE=static` and the base path reported by the Pages action (`/` on the `tireswap.app` custom domain). This also writes a page for each city of 25,000 people or more, a page per province, and `sitemap.xml`.
-5. Deploys `frontend/dist` to GitHub Pages.
+4. Builds the frontend with `VITE_DATA_MODE=static`. This also writes a page for each city of 25,000 people or more, a page per province, and `sitemap.xml`.
+5. Uploads `frontend/dist` to the `tireswap-site` Worker, which serves static files only. Its settings are in `frontend/wrangler.toml`.
 
-One-time setup: in the repository Settings, open Pages and set Source to GitHub Actions.
+One-time setup: add two repository Actions secrets, `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. Create the token under Account API tokens in Cloudflare with these permissions:
+
+- Account policy: Workers, Admin (the first deploy creates the Worker, which Editor cannot do)
+- Zone policy, limited to `tireswap.app`: Workers Routes, Edit, and Zone, Read
+
+The Worker runs on the route `tireswap.app/*`, in front of the DNS records. Two redirects are Cloudflare zone settings rather than files in this repository: `www.tireswap.app` to `tireswap.app` (a redirect rule) and HTTP to HTTPS (Always Use HTTPS).
 
 ### Local static build
 
 ```bash
 make static-data      # precompute frontend/public/data from backend/tireswap.db
-make static-build     # precompute and build with the /tireswap/ base path
+make static-build     # precompute and build the site as deployed
 ```
 
 An incremental `--update-db` does not recompute switch dates for years it already has, so after a methodology change run a full refresh before comparing a local build to the live site:

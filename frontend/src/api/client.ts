@@ -20,7 +20,7 @@ export type DataMode = "api" | "static";
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
 const API_TOKEN = import.meta.env.VITE_API_TOKEN;
 
-/** "api" calls the Rust backend; "static" reads the precomputed GitHub Pages bundle. */
+/** "api" calls the Rust backend; "static" reads the precomputed site bundle. */
 export const dataMode: DataMode =
   import.meta.env.VITE_DATA_MODE === "api" || import.meta.env.VITE_DATA_MODE === "static"
     ? import.meta.env.VITE_DATA_MODE

@@ -1,0 +1,10 @@
+# App routes that have no HTML file. Status 200 serves the app at the same address.
+# Add new routes from src/App.tsx here, or they load with a 404 status.
+/results / 200
+/results/ / 200
+/explore / 200
+/explore/ / 200
+/privacy / 200
+/privacy/ / 200
+/update / 200
+/update/ / 200

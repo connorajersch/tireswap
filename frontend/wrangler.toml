@@ -1,0 +1,19 @@
+# Hosts the static site (frontend/dist) as a Cloudflare Worker with assets only.
+# There is no script, so every request is a free static asset request.
+# Deployed by .github/workflows/deploy-site.yml, which supplies the account ID.
+name = "tireswap-site"
+compatibility_date = "2026-12-21"
+workers_dev = false
+preview_urls = false
+
+# A route rather than a custom domain: it runs in front of the existing DNS
+# records, so deleting the route sends traffic back to the previous host.
+routes = [
+  { pattern = "tireswap.app/*", zone_name = "tireswap.app" }
+]
+
+[assets]
+directory = "./dist"
+# Unknown addresses get 404.html with a 404 status. App routes without a file of
+# their own are listed in public/_redirects.
+not_found_handling = "404-page"

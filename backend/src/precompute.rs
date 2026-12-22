@@ -1,4 +1,4 @@
-//! Generate the static data bundle used by the serverless GitHub Pages build.
+//! Generate the static data bundle used by the serverless site build.
 //!
 //! The build reads a committed CSV of Canadian locations (`backend/data/locations.csv`)
 //! and runs the same analyzer that powers `GET /api/optimal-dates` once per location.

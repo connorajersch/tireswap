@@ -6,7 +6,7 @@ import App from "./App";
 import { initAnalytics } from "./lib/analytics";
 import "./index.css";
 
-// Vite sets BASE_URL to the configured base ("/" or "/tireswap/" on GitHub Pages).
+// Vite sets BASE_URL to the configured base ("/" unless VITE_BASE_PATH is set).
 const basename = import.meta.env.BASE_URL.replace(/\/$/, "") || "/";
 
 initAnalytics();
