@@ -53,7 +53,7 @@ Component docs: [backend/README.md](backend/README.md), [backend/API.md](backend
 `.github/workflows/deploy-site.yml` builds and deploys the live site. It runs on pushes to `main`, on the first of each month (to roll the six-year window forward), and on manual dispatch. The build:
 
 1. Compiles the Rust backend, which is used at build time only.
-2. Refreshes the SQLite climate database with `--update-db`. The database is cached between runs, so only new data is downloaded.
+2. Refreshes the SQLite climate database with `--update-db`. The database is cached between runs, so only new data is downloaded. Failed requests are tried again. If the station list or more than 1% of the temperature downloads still fail, the build stops and the live site stays as it is.
 3. Runs `--precompute frontend/public/data`, which analyzes all 3,287 locations and writes `locations.json`, `postal.json`, `map.json`, and `r/<id>.json` (one file per location).
 4. Builds the frontend with `VITE_DATA_MODE=static`. This also writes a page for each city of 25,000 people or more, a page per province, and `sitemap.xml`.
 5. Uploads `frontend/dist` to the `tireswap-site` Worker, which serves static files only. Its settings are in `frontend/wrangler.toml`.

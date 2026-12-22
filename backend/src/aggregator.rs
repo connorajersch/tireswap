@@ -2,8 +2,9 @@ use crate::db::{Database, YearlyData};
 use crate::stats::{SEASON_SUMMER, SEASON_WINTER, YearlyDate, stored_outliers, summarize_season};
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, Utc};
 use indicatif::{ProgressBar, ProgressStyle};
-use reqwest::Client;
+use reqwest::{Client, RequestBuilder, StatusCode};
 use std::collections::{BTreeMap, HashMap};
+use std::time::Duration as StdDuration;
 
 pub const STATIONS_URL: &str =
     "https://api.weather.gc.ca/collections/climate-stations/items?limit=99999";
@@ -27,6 +28,35 @@ fn decode_station_coordinate(value: i64) -> f64 {
 
 /// Analysis window: the current calendar year plus the five prior years.
 pub const WINDOW_YEARS: i64 = 6;
+
+/// Longest wait for ECCC to accept a connection.
+const CONNECT_TIMEOUT: StdDuration = StdDuration::from_secs(15);
+
+/// An update stops once more than this share of its year downloads have failed.
+const MAX_FAILED_PERCENT: usize = 1;
+
+/// Failures always tolerated, so one broken file cannot block a small update.
+const MIN_ALLOWED_FAILURES: usize = 5;
+
+/// How hard to try when ECCC does not answer. Each list holds the waits between tries,
+/// so a request is made at most once more than its length.
+#[derive(Debug, Clone)]
+pub struct RetryPolicy {
+    /// Limit for one try, including the download.
+    pub timeout: StdDuration,
+    pub station_list_waits: Vec<StdDuration>,
+    pub year_waits: Vec<StdDuration>,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            timeout: StdDuration::from_secs(60),
+            station_list_waits: [5, 15, 30, 60].map(StdDuration::from_secs).to_vec(),
+            year_waits: [5, 15].map(StdDuration::from_secs).to_vec(),
+        }
+    }
+}
 
 /// Configuration for a database refresh run.
 #[derive(Debug, Clone)]
@@ -67,6 +97,7 @@ pub struct UpdateStats {
 pub struct Aggregator<'a> {
     pub client: Client,
     pub db: &'a Database,
+    pub retry: RetryPolicy,
     stations_url: String,
     climate_data_url: String,
 }
@@ -100,11 +131,13 @@ impl<'a> Aggregator<'a> {
             // The climate data endpoint redirects to an HTML search page for
             // station/years that have no data. Do not follow that; treat it as "no data".
             .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(CONNECT_TIMEOUT)
             .build()
             .expect("failed to build HTTP client");
         Aggregator {
             client,
             db,
+            retry: RetryPolicy::default(),
             stations_url: stations_url.to_string(),
             climate_data_url: climate_data_url.to_string(),
         }
@@ -121,6 +154,9 @@ impl<'a> Aggregator<'a> {
     ///      fetched before the year ended, to pick up late-arriving observations.
     /// 3. Recompute the per-station aggregate rows in `data` from the stored per-year
     ///    results (`yearly_data`).
+    ///
+    /// Fails without recomputing when too many downloads fail, so that a site is not
+    /// built from incomplete data.
     pub async fn update(
         &self,
         options: &UpdateOptions,
@@ -174,6 +210,15 @@ impl<'a> Aggregator<'a> {
         );
 
         if !plan.is_empty() {
+            // The station's new last date is already stored, so without this a year that
+            // fails now would look up to date in the next run.
+            let planned: Vec<(i64, i64)> = plan
+                .iter()
+                .flat_map(|(station, years)| years.iter().map(|year| (station.id, *year)))
+                .collect();
+            self.db.clear_year_fetches(&planned)?;
+
+            let allowed = allowed_failures(total_years);
             let pb = ProgressBar::new(plan.len() as u64);
             pb.set_style(
                 ProgressStyle::default_bar()
@@ -205,6 +250,16 @@ impl<'a> Aggregator<'a> {
                     Err(e) => eprintln!("\n  ✗ Error refreshing {}: {}", name, e),
                 }
                 pb.inc(1);
+
+                // Stop here instead of retrying thousands of files during an outage.
+                if stats.years_failed > allowed {
+                    pb.abandon_with_message("Climate data refresh stopped");
+                    return Err(format!(
+                        "too many climate downloads failed: {} of {} (limit {})",
+                        stats.years_failed, total_years, allowed
+                    )
+                    .into());
+                }
             }
             pb.finish_with_message("Climate data refresh complete");
         }
@@ -243,16 +298,17 @@ impl<'a> Aggregator<'a> {
             .filter_map(|s| s.dly_last_date.map(|d| (s.id, d)))
             .collect();
 
-        let response = self
-            .client
-            .get(&self.stations_url)
-            .send()
-            .await?
-            .error_for_status()?
-            .text()
+        let (status, body) = self
+            .fetch(
+                self.client.get(&self.stations_url),
+                &self.retry.station_list_waits,
+            )
             .await?;
+        if !status.is_success() {
+            return Err(format!("station list request returned {status}").into());
+        }
 
-        let json: serde_json::Value = serde_json::from_str(&response)?;
+        let json: serde_json::Value = serde_json::from_str(&body)?;
 
         let features = json["features"]
             .as_array()
@@ -382,6 +438,30 @@ impl<'a> Aggregator<'a> {
         Ok(outcome)
     }
 
+    /// Send a GET request, trying again after each wait when the connection fails, the
+    /// try times out, or the server answers 429 or 5xx. Any other status is returned.
+    async fn fetch(
+        &self,
+        request: RequestBuilder,
+        waits: &[StdDuration],
+    ) -> Result<(StatusCode, String), String> {
+        let request = request.timeout(self.retry.timeout);
+        let mut waits_left = waits.iter();
+        loop {
+            let this_try = request.try_clone().expect("GET requests have no body");
+            let error = match fetch_once(this_try).await {
+                Ok((status, _)) if is_temporary(status) => format!("server returned {status}"),
+                Ok(answer) => return Ok(answer),
+                Err(e) => error_with_causes(&e),
+            };
+            let Some(wait) = waits_left.next() else {
+                return Err(format!("{error} (tried {} times)", waits.len() + 1));
+            };
+            eprintln!("\n  {error}; trying again in {}s", wait.as_secs());
+            tokio::time::sleep(*wait).await;
+        }
+    }
+
     /// Download one station-year of daily observations.
     ///
     /// The ECCC bulk endpoint requires `Month` and `Day=1` but ignores their values for
@@ -395,24 +475,18 @@ impl<'a> Aggregator<'a> {
     ) -> Result<Option<Vec<DailyRecord>>, Box<dyn std::error::Error + Send + Sync>> {
         let station_id_str = station_id.to_string();
         let year_str = year.to_string();
-        let response = self
-            .client
-            .get(&self.climate_data_url)
-            .query(&[
-                ("format", "csv"),
-                ("stationID", station_id_str.as_str()),
-                ("Year", year_str.as_str()),
-                // Month is required but ignored: any value returns the whole year.
-                ("Month", "1"),
-                ("Day", "1"),
-                ("timeframe", "2"), // daily observations
-                ("submit", "Download Data"),
-            ])
-            .send()
-            .await
-            .map_err(|e| format!("request failed: {}", e))?;
+        let request = self.client.get(&self.climate_data_url).query(&[
+            ("format", "csv"),
+            ("stationID", station_id_str.as_str()),
+            ("Year", year_str.as_str()),
+            // Month is required but ignored: any value returns the whole year.
+            ("Month", "1"),
+            ("Day", "1"),
+            ("timeframe", "2"), // daily observations
+            ("submit", "Download Data"),
+        ]);
+        let (status, body) = self.fetch(request, &self.retry.year_waits).await?;
 
-        let status = response.status();
         if status.is_redirection() {
             // ECCC redirects to its search page when a station-year has no data.
             return Ok(None);
@@ -421,10 +495,6 @@ impl<'a> Aggregator<'a> {
             return Err(format!("unexpected status {}", status).into());
         }
 
-        let body = response
-            .text()
-            .await
-            .map_err(|e| format!("failed to read response: {}", e))?;
         let records = parse_daily_csv(&body)?;
         if records.is_empty() {
             Ok(None)
@@ -534,6 +604,32 @@ impl<'a> Aggregator<'a> {
         let five_years = Duration::days(1825);
         (last_date - first_date) >= five_years
     }
+}
+
+async fn fetch_once(request: RequestBuilder) -> reqwest::Result<(StatusCode, String)> {
+    let response = request.send().await?;
+    Ok((response.status(), response.text().await?))
+}
+
+/// Whether the same request may work if sent again.
+fn is_temporary(status: StatusCode) -> bool {
+    status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS
+}
+
+/// The error followed by its causes. `reqwest` errors leave the cause out of their own
+/// message, which hides whether a request timed out or was refused.
+fn error_with_causes(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message.push_str(&format!(": {cause}"));
+        source = cause.source();
+    }
+    message
+}
+
+fn allowed_failures(downloads: usize) -> usize {
+    (downloads * MAX_FAILED_PERCENT / 100).max(MIN_ALLOWED_FAILURES)
 }
 
 /// Work out which years in the analysis window still need downloading.
@@ -996,5 +1092,22 @@ mod tests {
             Some("2024-01-01 00:00:00"),
             Some("2026-12-15 00:00:00")
         ));
+    }
+
+    #[test]
+    fn allows_one_percent_of_downloads_to_fail() {
+        assert_eq!(allowed_failures(5706), 57);
+        assert_eq!(allowed_failures(951), 9);
+        assert_eq!(allowed_failures(12), 5);
+    }
+
+    #[test]
+    fn retries_only_temporary_statuses() {
+        for status in [429, 500, 502, 503, 504] {
+            assert!(is_temporary(StatusCode::from_u16(status).unwrap()));
+        }
+        for status in [200, 302, 400, 403, 404] {
+            assert!(!is_temporary(StatusCode::from_u16(status).unwrap()));
+        }
     }
 }

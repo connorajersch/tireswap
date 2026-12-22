@@ -1,11 +1,26 @@
-use backend::aggregator::{Aggregator, UpdateOptions};
+use axum::extract::Query;
+use axum::http::StatusCode;
+use axum::routing::get;
+use backend::aggregator::{Aggregator, RetryPolicy, UpdateOptions};
 use backend::db::Database;
 use chrono::{Datelike, Duration, NaiveDate};
 use httpmock::{Mock, MockServer};
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration as StdDuration;
 
 fn d(y: i32, m: u32, day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(y, m, day).unwrap()
+}
+
+/// The real number of tries, without the waits.
+fn no_waits() -> RetryPolicy {
+    RetryPolicy {
+        timeout: StdDuration::from_secs(2),
+        station_list_waits: vec![StdDuration::ZERO; 4],
+        year_waits: vec![StdDuration::ZERO; 2],
+    }
 }
 
 /// Encode coordinates the way the ECCC climate-stations GeoJSON does:
@@ -357,7 +372,8 @@ async fn failed_year_is_retried_on_next_update() {
         concurrency: 2,
         today: d(2026, 12, 17),
     };
-    let aggregator = Aggregator::with_urls(&db, &stations_url, &data_url);
+    let mut aggregator = Aggregator::with_urls(&db, &stations_url, &data_url);
+    aggregator.retry = no_waits();
 
     // The failed year is not recorded: 5 years fetched, 2026 retried next time.
     let stats = aggregator.update(&options).await.unwrap();
@@ -370,6 +386,8 @@ async fn failed_year_is_retried_on_next_update() {
         .map(|f| f.year)
         .collect();
     assert_eq!(fetched_years, vec![2021, 2022, 2023, 2024, 2025]);
+
+    assert_eq!(failing_2026.calls(), 3);
 
     // Replace the failing endpoint with a working one; the next run fetches only 2026.
     failing_2026.delete();
@@ -386,6 +404,37 @@ async fn failed_year_is_retried_on_next_update() {
     let data = db.get_data_by_station(2001).unwrap();
     assert_eq!(data[0].switch_to_summer.as_deref(), Some("2023-04-13"));
     assert_eq!(data[0].switch_to_winter.as_deref(), Some("2023-11-09"));
+}
+
+#[tokio::test]
+async fn failed_refresh_of_a_known_year_is_retried_on_next_update() {
+    let server = MockServer::start();
+    let station =
+        |last: &str| station_feature(2002, "STATION", "2015-01-01 00:00:00", last, -80.0, 43.0);
+    let mut stations_mock = mock_stations(&server, &[station("2026-12-15 00:00:00")]);
+    let mut data_mocks =
+        register_window_mocks(&server, &[2002], 2021..=2026, 2026, d(2026, 12, 15));
+
+    let db = Database::new_in_memory().unwrap();
+    db.initialize_schema().unwrap();
+    let mut aggregator = Aggregator::with_urls(&db, &server.url("/stations"), &server.url("/data"));
+    aggregator.retry = no_waits();
+    let options = UpdateOptions {
+        full_refresh: false,
+        concurrency: 1,
+        today: d(2026, 12, 17),
+    };
+    assert_eq!(aggregator.update(&options).await.unwrap().years_fetched, 6);
+
+    // The station reports a new day, but downloading the current year fails.
+    stations_mock.delete();
+    let _stations_mock = mock_stations(&server, &[station("2026-12-16 00:00:00")]);
+    data_mocks.remove(&(2002, 2026)).unwrap().delete();
+    assert_eq!(aggregator.update(&options).await.unwrap().years_failed, 1);
+
+    // Nothing new is reported, yet the failed year is requested again.
+    let _ok = mock_year(&server, 2002, 2026, year_csv(2026, Some(d(2026, 12, 16))));
+    assert_eq!(aggregator.update(&options).await.unwrap().years_fetched, 1);
 }
 
 #[tokio::test]
@@ -437,12 +486,163 @@ async fn redirect_for_missing_year_is_recorded_and_not_retried() {
     assert_eq!(redirect_2021.hits(), 1);
 }
 
+#[tokio::test]
+async fn temporary_errors_are_retried_until_they_clear() {
+    let station = station_feature(
+        4001,
+        "STATION",
+        "2015-01-01 00:00:00",
+        "2026-12-15 00:00:00",
+        -80.0,
+        43.0,
+    );
+    let list = stations_body(&[station]);
+    let list_tries = Arc::new(AtomicUsize::new(0));
+    let year_tries = Arc::new(AtomicUsize::new(0));
+
+    // The station list fails, then hangs, then works. The first year download fails.
+    let (list_count, year_count) = (list_tries.clone(), year_tries.clone());
+    let app = axum::Router::new()
+        .route(
+            "/stations",
+            get(move || async move {
+                match list_count.fetch_add(1, Ordering::SeqCst) {
+                    0 => (StatusCode::SERVICE_UNAVAILABLE, String::new()),
+                    1 => {
+                        tokio::time::sleep(StdDuration::from_secs(60)).await;
+                        (StatusCode::OK, String::new())
+                    }
+                    _ => (StatusCode::OK, list),
+                }
+            }),
+        )
+        .route(
+            "/data",
+            get(
+                move |Query(query): Query<HashMap<String, String>>| async move {
+                    if year_count.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return (StatusCode::INTERNAL_SERVER_ERROR, String::new());
+                    }
+                    let year: i32 = query["Year"].parse().unwrap();
+                    let until = (year == 2026).then(|| d(2026, 12, 15));
+                    (StatusCode::OK, year_csv(year, until))
+                },
+            ),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let db = Database::new_in_memory().unwrap();
+    db.initialize_schema().unwrap();
+    let mut aggregator =
+        Aggregator::with_urls(&db, &format!("{base}/stations"), &format!("{base}/data"));
+    aggregator.retry = no_waits();
+    let stats = aggregator
+        .update(&UpdateOptions {
+            today: d(2026, 12, 17),
+            ..UpdateOptions::default()
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(list_tries.load(Ordering::SeqCst), 3);
+    assert_eq!(year_tries.load(Ordering::SeqCst), 7);
+    assert_eq!((stats.years_fetched, stats.years_failed), (6, 0));
+}
+
+#[tokio::test]
+async fn station_list_gives_up_after_five_tries() {
+    let server = MockServer::start();
+    let stations = server.mock(|when, then| {
+        when.method("GET").path("/stations");
+        then.status(503);
+    });
+    let db = Database::new_in_memory().unwrap();
+    db.initialize_schema().unwrap();
+    let mut aggregator = Aggregator::with_urls(&db, &server.url("/stations"), &server.url("/data"));
+    aggregator.retry = no_waits();
+
+    let error = aggregator
+        .update(&UpdateOptions::default())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(stations.calls(), 5);
+    assert_eq!(
+        error,
+        "server returned 503 Service Unavailable (tried 5 times)"
+    );
+}
+
+#[tokio::test]
+async fn connection_errors_name_the_cause() {
+    // Take a free port, then close it so that nothing is listening.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    drop(listener);
+
+    let db = Database::new_in_memory().unwrap();
+    db.initialize_schema().unwrap();
+    let mut aggregator = Aggregator::with_urls(&db, &url, &url);
+    aggregator.retry = no_waits();
+    let error = aggregator
+        .update(&UpdateOptions::default())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("Connection refused"), "{error}");
+}
+
+#[tokio::test]
+async fn update_fails_when_too_many_downloads_fail() {
+    let server = MockServer::start();
+    let station = |id| {
+        station_feature(
+            id,
+            "STATION",
+            "2015-01-01 00:00:00",
+            "2026-12-15 00:00:00",
+            -80.0,
+            43.0,
+        )
+    };
+    let _stations = mock_stations(&server, &[station(5001), station(5002), station(5003)]);
+    let down = server.mock(|when, then| {
+        when.method("GET").path("/data");
+        then.status(500);
+    });
+
+    let db = Database::new_in_memory().unwrap();
+    db.initialize_schema().unwrap();
+    let mut aggregator = Aggregator::with_urls(&db, &server.url("/stations"), &server.url("/data"));
+    aggregator.retry = no_waits();
+    let error = aggregator
+        .update(&UpdateOptions {
+            full_refresh: false,
+            concurrency: 1,
+            today: d(2026, 12, 17),
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+
+    // It stops after the first station instead of working through all three.
+    assert_eq!(
+        error,
+        "too many climate downloads failed: 6 of 18 (limit 5)"
+    );
+    assert_eq!(down.calls(), 18);
+    assert!(db.get_data_by_station(5001).unwrap().is_empty());
+}
+
 #[test]
 fn update_failure_exits_nonzero() {
     let server = MockServer::start();
     let _stations = server.mock(|when, then| {
         when.method("GET").path("/stations");
-        then.status(500).body("upstream unavailable");
+        // Not a temporary error, so the binary does not wait and try again.
+        then.status(404).body("not found");
     });
 
     let dir = std::env::temp_dir().join(format!("tireswap-update-fail-{}", std::process::id()));
@@ -472,7 +672,7 @@ fn update_failure_exits_nonzero() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("Error updating database"),
+        stderr.contains("Error updating database: station list request returned 404"),
         "stderr: {stderr}"
     );
 
