@@ -15,6 +15,7 @@ A 7-day mean is used so that one cold day does not move a year's date. After tha
 
 - Yearly dates more than 21 days from the station's median are dropped when at least 4 years exist and at least 3 remain.
 - The station's typical date is the mean of the remaining years.
+- The five closest stations are used. Stations more than 300 m above the town are skipped, because a ski hill stays cold for weeks longer than the city below it.
 - Nearby stations are combined with a weight of 1 / (distance in km + 25). The closest station matters most, but a single very close station does not take over.
 - The weighted day-of-year is rounded to the nearest day.
 
@@ -31,7 +32,7 @@ The results page shows the stations used, the distance range, how many stations 
 ## Data sources
 
 - Weather observations: ECCC daily climate data, fetched with one request per station-year. The analysis window is the current year plus the five prior years, using about 950 active Canadian stations with at least five years of records.
-- Locations: [GeoNames](https://www.geonames.org/) (CC BY 4.0). `backend/data/locations.csv` has 1,636 cities and 1,651 postal code FSAs. `scripts/build_locations.py` regenerates it from the GeoNames downloads. `backend/data/postal_towns.csv` maps postal codes to those cities (`scripts/build_postal_towns.py`).
+- Locations: [GeoNames](https://www.geonames.org/) (CC BY 4.0). `backend/data/locations.csv` has 1,636 cities and 1,651 postal code FSAs, with the elevation of each (a postal area uses its nearest populated place). `scripts/build_locations.py` regenerates it from the GeoNames downloads. `backend/data/postal_towns.csv` maps postal codes to those cities (`scripts/build_postal_towns.py`).
 - Map tiles: [Natural Earth](https://www.naturalearthdata.com/) (public domain). `backend/data/map_tiles.csv` has 1,506 tiles. `scripts/build_map_tiles.mjs` regenerates it.
 
 ## Project layout

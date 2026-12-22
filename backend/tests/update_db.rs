@@ -30,6 +30,7 @@ fn station_feature(id: i64, name: &str, first: &str, last: &str, lon: f64, lat: 
             "LATITUDE": encode_dms(lat),
             "DLY_FIRST_DATE": first,
             "DLY_LAST_DATE": last,
+            "ELEVATION": "173.40",
         }
     })
     .to_string()
@@ -201,6 +202,8 @@ async fn incremental_update_only_downloads_new_data() {
     assert!(db.get_data_by_station(1004).unwrap().is_empty());
 
     // Station coordinates come back as decimal degrees, not raw packed DMS.
+    let stations = db.get_all_stations().unwrap();
+    assert!(stations.iter().all(|s| s.elevation_m == Some(173.4)));
     let (_, _, lon_a, lat_a) = db.get_station_by_id(1001).unwrap().unwrap();
     assert!((lon_a - -80.0).abs() < 1e-9, "lon_a = {lon_a}");
     assert!((lat_a - 43.0).abs() < 1e-9, "lat_a = {lat_a}");

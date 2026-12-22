@@ -216,7 +216,7 @@ async fn main() {
                     latitude, longitude
                 );
 
-                match analyzer.analyze(latitude, longitude, args.num_stations) {
+                match analyzer.analyze(latitude, longitude, None, args.num_stations) {
                     Ok(recommendation) => {
                         println!(
                             "Based on {} nearest weather stations:",

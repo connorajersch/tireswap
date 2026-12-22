@@ -193,6 +193,8 @@ Get recommended tire swap dates for a specific location based on historical weat
 
 **Switch definitions and station weighting:** a station-year switches to summer on the day after the last day in the first half of the year whose trailing 7-day mean temperature is below 7°C, and to winter on the first day from July onwards whose trailing 7-day mean is below 7°C (windows need at least 5 observed days). The location recommendation averages the stations' typical dates weighted by `1 / (distance_km + 25)`, so closer stations count more while nearby stations stay roughly balanced.
 
+**Station elevation:** when the coordinates match a location returned by `/api/search`, stations more than 300 m above it are skipped and the next closest ones are used. For any other coordinates the elevation is unknown, so every station counts.
+
 **Example Requests:**
 
 ```bash

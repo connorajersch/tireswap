@@ -57,6 +57,9 @@ pub struct LocationInput {
     pub lon: f64,
     #[serde(default)]
     pub population: u32,
+    /// Metres above sea level; blank when GeoNames has no value.
+    #[serde(default)]
+    pub elevation: Option<f64>,
 }
 
 /// Location ids for each postal code, best match first. Keys are the first three
@@ -279,7 +282,7 @@ pub fn run(
 
     for (index, loc) in locations.iter().enumerate() {
         let recommendation = analyzer
-            .analyze(loc.lat, loc.lon, num_stations)
+            .analyze(loc.lat, loc.lon, loc.elevation, num_stations)
             .map_err(|e| format!("analysis failed for '{}': {e}", loc.id))?;
         let response = OptimalDatesResponse::from(recommendation);
         let summer_day = day_of_year(response.switch_to_summer.as_deref());
@@ -398,7 +401,8 @@ pub fn run_map(
     let mut tiles = Vec::with_capacity(inputs.len());
     for tile in &inputs {
         let recommendation = analyzer
-            .analyze(tile.lat, tile.lon, num_stations)
+            // A tile covers a whole area, mountains included, so no elevation limit.
+            .analyze(tile.lat, tile.lon, None, num_stations)
             .map_err(|e| format!("analysis failed for tile {},{}: {e}", tile.x, tile.y))?;
         tiles.push((
             tile.x,
@@ -452,6 +456,19 @@ mod tests {
         assert_eq!(locations[0].population, 934243);
         assert_eq!(locations[1].postal_code, "K1A");
         assert_eq!(locations[1].population, 0);
+        assert_eq!(locations[0].elevation, None);
+    }
+
+    #[test]
+    fn parses_elevation_and_allows_blanks() {
+        let locations = parse_locations(
+            "id,city,province,postal_code,lat,lon,population,elevation\n\
+             c-1,Burnaby,BC,,49.27,-122.95,249125,87\n\
+             c-2,Summerside,PE,,46.39,-63.79,14829,\n",
+        )
+        .unwrap();
+        assert_eq!(locations[0].elevation, Some(87.0));
+        assert_eq!(locations[1].elevation, None);
     }
 
     #[test]
@@ -478,7 +495,7 @@ mod tests {
     fn writes_index_and_one_result_per_location() {
         let db = Database::new_in_memory().unwrap();
         db.initialize_schema().unwrap();
-        db.insert_station(1, &"OTTAWA".to_string(), -75.7, 45.4, None, None)
+        db.insert_station(1, &"OTTAWA".to_string(), -75.7, 45.4, None, None, None)
             .unwrap();
         db.upsert_data(1, 2026, Some("2023-04-24"), Some("2023-10-28"), None)
             .unwrap();
@@ -550,7 +567,7 @@ mod tests {
     fn index_and_map_carry_swap_days() {
         let db = Database::new_in_memory().unwrap();
         db.initialize_schema().unwrap();
-        db.insert_station(1, &"OTTAWA".to_string(), -75.7, 45.4, None, None)
+        db.insert_station(1, &"OTTAWA".to_string(), -75.7, 45.4, None, None, None)
             .unwrap();
         db.upsert_data(1, 2026, Some("2023-04-24"), Some("2023-10-28"), None)
             .unwrap();

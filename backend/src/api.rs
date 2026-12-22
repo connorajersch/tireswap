@@ -327,9 +327,22 @@ async fn get_optimal_dates(
         )
     })?;
 
+    // Search results carry the exact coordinates of a listed place, so its height is
+    // known. For any other point every station counts.
+    let elevation_m = state
+        .locations
+        .iter()
+        .find(|loc| loc.lat == query.latitude && loc.lon == query.longitude)
+        .and_then(|loc| loc.elevation);
+
     // Analyze the location
     let recommendation = analyzer
-        .analyze(query.latitude, query.longitude, query.num_stations)
+        .analyze(
+            query.latitude,
+            query.longitude,
+            elevation_m,
+            query.num_stations,
+        )
         .map_err(|e| {
             error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
