@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { IndexEntry, OptimalDatesResponse } from "./api/types";
-import { buildPages, renderPage, renderSitemap } from "./prerender";
+import { buildPages, renderAppPage, renderPage, renderSitemap } from "./prerender";
 
 const TEMPLATE = `<html><head>
   <meta
@@ -80,6 +80,25 @@ describe("prerendered pages", () => {
     expect(html).not.toContain('content="Default"');
     // The site's CSP would block these.
     expect(html).not.toContain("style=");
+  });
+
+  it("gives every page a share image", () => {
+    for (const head of [
+      ...pages.map((page) => renderPage(TEMPLATE, page)),
+      renderAppPage(TEMPLATE),
+    ]) {
+      expect(head).toContain(
+        '<meta property="og:image" content="https://tireswap.app/social-preview.png"/>',
+      );
+      expect(head).toContain('<meta name="twitter:card" content="summary_large_image"/>');
+    }
+  });
+
+  it("does not pass the app page off as the homepage", () => {
+    const app = renderAppPage(TEMPLATE);
+    expect(app).not.toContain('rel="canonical"');
+    expect(app).not.toContain("og:url");
+    expect(app).toContain('<div id="root"></div>');
   });
 
   it("does not let data close the embedded script element", () => {
