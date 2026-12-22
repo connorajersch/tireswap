@@ -96,7 +96,11 @@ export class WheelEngine {
 
   private canvas: HTMLCanvasElement | null = null;
   private frame = 0;
-  private readonly motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  // There is no window when the homepage is rendered at build time.
+  private readonly motion =
+    typeof window === "undefined"
+      ? null
+      : window.matchMedia("(prefers-reduced-motion: reduce)");
 
   /** Day under the pointer. Not wrapped, so several turns are just a bigger number. */
   private rotation: number;
@@ -200,7 +204,7 @@ export class WheelEngine {
   // --- Controls -----------------------------------------------------------------
 
   get reducedMotion(): boolean {
-    return this.motion.matches;
+    return this.motion?.matches ?? true;
   }
 
   setPage(page: WheelPage): void {

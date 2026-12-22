@@ -19,8 +19,11 @@ export const useShell = (): Shell => {
   return shell;
 };
 
+/** Used at build time and while hydrating, since the visitor's date is not known yet. */
+const BUILD_SNAPSHOT: WheelSnapshot = { day: 1, dragging: false, playing: false };
+
 /** Re-renders on every day the tire passes, so keep components that use it small. */
 export const useWheelState = (): WheelSnapshot => {
   const { wheel } = useShell();
-  return useSyncExternalStore(wheel.subscribe, wheel.getSnapshot);
+  return useSyncExternalStore(wheel.subscribe, wheel.getSnapshot, () => BUILD_SNAPSHOT);
 };

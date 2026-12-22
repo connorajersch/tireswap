@@ -1,17 +1,18 @@
 // This file never runs in the browser, so fast refresh does not apply.
 /* eslint-disable react-refresh/only-export-components */
 /**
- * Build-time only: renders the homepage, city and province pages to HTML so search engines (and
- * anyone waiting on JavaScript) get real content. scripts/postbuild.mjs bundles this for
- * Node and writes the files. In the browser the app takes over and replaces the markup.
+ * Build-time only: renders the homepage, city and province pages to HTML so search
+ * engines (and anyone waiting on JavaScript) get real content. scripts/postbuild.mjs
+ * bundles this for Node and writes the files. The homepage is the whole app, which React hydrates in the
+ * browser. The other pages are simplified, and the app replaces their markup.
  */
 import type { ReactNode } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderToStaticMarkup, renderToString } from "react-dom/server";
 import { StaticRouter } from "react-router-dom";
+import App from "./App";
 import { toSearchLocation } from "./api/staticClient";
 import type { IndexEntry, OptimalDatesResponse } from "./api/types";
 import AppFooter from "./components/AppFooter";
-import HomeHero from "./components/HomeHero";
 import ProvinceCities from "./components/ProvinceCities";
 import WhyTheseDates from "./components/WhyTheseDates";
 import {
@@ -31,6 +32,8 @@ type Page = {
   title: string;
   description: string;
   body: ReactNode;
+  /** Set when `body` is exactly what the app renders, so main.tsx can hydrate it. */
+  hydrate?: boolean;
   /** Set on city pages. */
   city?: EmbeddedCity;
 };
@@ -40,7 +43,7 @@ const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 const pageUrl = (path: string): string => `${SITE_ORIGIN}${BASE}${path}`;
 
 const Shell = ({ className, children }: { className: string; children: ReactNode }) => (
-  <div className={`app ${className}`}>
+  <div className={`app ${className} is-first-load`}>
     <div className="stage" />
     <header className="app-header">
       <a className="brand" href={`${BASE}/`}>
@@ -52,18 +55,13 @@ const Shell = ({ className, children }: { className: string; children: ReactNode
   </div>
 );
 
-const ignore = () => undefined;
-
 const homePage: Page = {
   path: "/",
   title: HOME_TITLE,
   description:
     "When to swap your winter and summer tires, worked out from the weather stations around your town in Canada.",
-  body: (
-    <Shell className="page-landing">
-      <HomeHero onPick={ignore} onQuickPick={ignore} />
-    </Shell>
-  ),
+  hydrate: true,
+  body: <App />,
 };
 
 const cityPage = (
@@ -172,7 +170,9 @@ const replaceOnce = (html: string, pattern: RegExp, replacement: string): string
 
 /** Fill the built index.html with one page. */
 export const renderPage = (template: string, page: Page): string => {
-  const body = renderToStaticMarkup(
+  // Hydration needs the extra markers that renderToString adds.
+  const render = page.hydrate ? renderToString : renderToStaticMarkup;
+  const body = render(
     <StaticRouter basename={BASE || "/"} location={`${BASE}${page.path}`}>
       {page.body}
     </StaticRouter>,
@@ -203,7 +203,7 @@ export const renderPage = (template: string, page: Page): string => {
   return replaceOnce(
     html,
     /<div id="root"><\/div>/,
-    `<div id="root">${body}</div>${data}`,
+    `<div id="root"${page.hydrate ? " data-hydrate" : ""}>${body}</div>${data}`,
   );
 };
 

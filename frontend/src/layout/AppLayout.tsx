@@ -59,12 +59,14 @@ const WheelCanvas = ({ wheel }: { wheel: WheelEngine }) => {
 };
 
 const AppLayout = () => {
-  const { pathname } = useLocation();
+  const { pathname, key } = useLocation();
   const navigate = useNavigate();
   const page = pageFor(pathname);
   const privacy = pathname === "/privacy";
   const update = pathname === "/update";
   const province = pathKind(pathname) === "province";
+  // React Router uses this key until the first navigation inside the app.
+  const firstLoad = key === "default";
   const [wheel] = useState(() => new WheelEngine());
   const [place, setPlace] = useState<Place | null>(null);
   const shell = useMemo(() => ({ wheel, place, setPlace }), [wheel, place]);
@@ -81,7 +83,7 @@ const AppLayout = () => {
   return (
     <ShellContext.Provider value={shell}>
       <div
-        className={`app page-${page}${privacy ? " page-privacy" : ""}${update ? " page-update" : ""}${province ? " page-province" : ""}`}
+        className={`app page-${page}${privacy ? " page-privacy" : ""}${update ? " page-update" : ""}${province ? " page-province" : ""}${firstLoad ? " is-first-load" : ""}`}
       >
         <div className="stage">
           <WheelCanvas wheel={wheel} />

@@ -40,6 +40,7 @@ const SearchBox = ({ variant, onPick }: SearchBoxProps) => {
   const [status, setStatus] = useState<Status>("idle");
   const [message, setMessage] = useState("");
   const request = useRef(0);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   const lookUp = async (text: string): Promise<SearchLocation[]> => {
     const ticket = ++request.current;
@@ -67,6 +68,19 @@ const SearchBox = ({ variant, onPick }: SearchBoxProps) => {
       return [];
     }
   };
+
+  // The prerendered homepage shows this box before the app starts. Keep what was typed.
+  useEffect(() => {
+    const input = inputRef.current;
+    if (input?.value) {
+      setQuery(input.value);
+      if (liveSuggestions) {
+        setOpen(document.activeElement === input);
+        void lookUp(input.value);
+      }
+    }
+    // Only on start: after that, onChange has it.
+  }, []);
 
   // Drop answers that arrive after the box is gone.
   useEffect(
@@ -128,6 +142,7 @@ const SearchBox = ({ variant, onPick }: SearchBoxProps) => {
         City or postal code
       </label>
       <input
+        ref={inputRef}
         id={`${id}-input`}
         type="text"
         role="combobox"

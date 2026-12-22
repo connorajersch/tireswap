@@ -61,6 +61,11 @@ describe("prerendered pages", () => {
     expect(homeHtml).toContain("<h1>When do you swap your tires?</h1>");
     expect(homeHtml).toContain('role="search"');
     expect(homeHtml).toContain('href="/on/toronto/"');
+    // Without this the headline starts invisible and fades in twice.
+    expect(homeHtml).toContain('class="app page-landing is-first-load"');
+    // React takes over this markup in the browser instead of replacing it.
+    expect(homeHtml).toContain('<div id="root" data-hydrate>');
+    expect(html).toContain('<div id="root"><');
     expect(homeHtml).not.toContain('id="city-data"');
     expect(homeHtml).not.toContain("style=");
   });
