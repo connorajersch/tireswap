@@ -321,6 +321,21 @@ impl Database {
         Ok(result)
     }
 
+    /// Forget that these `(station_id, year)` pairs were downloaded, so the next update
+    /// requests them again.
+    pub fn clear_year_fetches(&self, fetches: &[(i64, i64)]) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt =
+                tx.prepare("DELETE FROM year_fetches WHERE station_id = ?1 AND year = ?2")?;
+            for (station_id, year) in fetches {
+                stmt.execute(params![station_id, year])?;
+            }
+        }
+        tx.commit()
+    }
+
     /// Record that a station-year was downloaded
     pub fn mark_year_fetched(&self, station_id: i64, year: i64, fetched_at: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();

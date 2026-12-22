@@ -246,7 +246,7 @@ Options:
 - **`--port`**: Specify the port for the API server (default: 3000)
 - **`--host`**: Host address to bind the API server to (default: `127.0.0.1`; use `0.0.0.0` only when LAN access is needed)
 - **`--db-path`**: Path to the SQLite database file (default: tireswap.db)
-- **`--update-db`**: Fetches and stores weather station and climate data. Run this once initially, then periodically to refresh data. Only data that is new since the last run is downloaded.
+- **`--update-db`**: Fetches and stores weather station and climate data. Run this once initially, then periodically to refresh data. Only data that is new since the last run is downloaded. Requests that time out, lose the connection, or get a 429 or 5xx answer are retried: the station list up to 5 times, each year of temperatures up to 3 times. The command exits with an error if the station list cannot be downloaded, or once more than 1% of the temperature downloads (and more than 5) have failed.
 - **`--full-refresh`**: Use with `--update-db` to ignore the recorded fetch state and download every year in the analysis window again.
 - **`--latitude`**: Latitude coordinate of your location (decimal degrees) - **Required** for CLI analysis
 - **`--longitude`**: Longitude coordinate of your location (decimal degrees, negative for western hemisphere) - **Required** for CLI analysis
