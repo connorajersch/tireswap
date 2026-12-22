@@ -10,6 +10,7 @@ import { ApiError, type SearchLocation, dataMode, searchLocations } from "../api
 import { errorMessage } from "../api/errors";
 import { popularLocationsStatic } from "../api/staticClient";
 import { shortCityName } from "../lib/cityPages";
+import { canNarrowPostal } from "../lib/postal";
 
 const MAX_OPTIONS = 6;
 
@@ -176,6 +177,9 @@ const SearchBox = ({ variant, onPick }: SearchBoxProps) => {
                 </li>
               ))}
             </ul>
+          )}
+          {status === "ready" && options.length > 1 && canNarrowPostal(query) && (
+            <p>Type your full postal code to narrow this down.</p>
           )}
           {status === "loading" && !liveSuggestions && <p role="status">Searching...</p>}
           {status === "none" && (

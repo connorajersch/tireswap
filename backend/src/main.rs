@@ -48,6 +48,10 @@ struct Args {
     #[arg(long, value_name = "PATH", default_value = "backend/data/locations.csv")]
     locations: String,
 
+    /// Postal code to town CSV used by --precompute and /api/search
+    #[arg(long, value_name = "PATH", default_value = "backend/data/postal_towns.csv")]
+    postal_towns: String,
+
     /// Map tiles CSV used by --precompute
     #[arg(long, value_name = "PATH", default_value = "backend/data/map_tiles.csv")]
     map_tiles: String,
@@ -139,6 +143,17 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        match precompute::run_postal(
+            Path::new(&args.postal_towns),
+            Path::new(&args.locations),
+            Path::new(out_dir),
+        ) {
+            Ok(codes) => println!("Wrote towns for {} postal codes into {}", codes, out_dir),
+            Err(e) => {
+                eprintln!("Error generating postal code data: {}", e);
+                std::process::exit(1);
+            }
+        }
         match precompute::run_map(
             &db,
             Path::new(&args.map_tiles),
@@ -156,7 +171,14 @@ async fn main() {
 
     // If serve mode is enabled, start the API server
     if args.serve {
-        run_server(db, &args.host, args.port, Path::new(&args.locations)).await;
+        run_server(
+            db,
+            &args.host,
+            args.port,
+            Path::new(&args.locations),
+            Path::new(&args.postal_towns),
+        )
+        .await;
         return;
     }
 
@@ -229,7 +251,13 @@ async fn main() {
 }
 
 /// Run the API server
-async fn run_server(db: Database, host: &str, port: u16, locations_path: &Path) {
+async fn run_server(
+    db: Database,
+    host: &str,
+    port: u16,
+    locations_path: &Path,
+    postal_towns_path: &Path,
+) {
     let locations = match precompute::read_locations(locations_path) {
         Ok(locations) => locations,
         Err(e) => {
@@ -237,10 +265,18 @@ async fn run_server(db: Database, host: &str, port: u16, locations_path: &Path) 
             std::process::exit(1);
         }
     };
+    let postal_towns = match precompute::read_postal_towns(postal_towns_path, &locations) {
+        Ok(postal_towns) => postal_towns,
+        Err(e) => {
+            eprintln!("Error loading postal towns CSV: {}", e);
+            std::process::exit(1);
+        }
+    };
     let location_count = locations.len();
     let state = AppState {
         db: Arc::new(db),
         locations: Arc::new(locations),
+        postal_towns: Arc::new(postal_towns),
         rate_limiter: Arc::new(RateLimiter::new()),
     };
     let app = create_router(state);

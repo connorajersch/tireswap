@@ -12,6 +12,7 @@ fn build_app(db: Database) -> axum::Router {
     let state = AppState {
         db: std::sync::Arc::new(db),
         locations: std::sync::Arc::new(Vec::new()),
+        postal_towns: Default::default(),
         rate_limiter: std::sync::Arc::new(RateLimiter::new()),
     };
     create_router(state)

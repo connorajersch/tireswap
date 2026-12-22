@@ -6,7 +6,7 @@ use tower::util::ServiceExt;
 use backend::api::{AppState, create_router};
 use backend::auth::{RateLimiter, hash_token};
 use backend::db::Database;
-use backend::precompute::parse_locations;
+use backend::precompute::{parse_locations, parse_postal_towns};
 
 /// Plaintext token seeded into the test database for every request.
 const TEST_TOKEN: &str = "ts_search_api_test_token";
@@ -19,15 +19,19 @@ c-6182962,Windsor,ON,,42.30008,-83.01654,229660\n\
 c-6355193,Victoria Beach,MB,,50.70000,-96.53333,100\n\
 f-m5v,Downtown Toronto,ON,M5V,43.6404,-79.3995,0\n";
 
+const POSTAL_CSV: &str = "postal_code,location_ids\nM5V,c-6167865 f-m5v\n";
+
 fn build_state() -> AppState {
     let db = Database::new_in_memory().expect("db init");
     db.initialize_schema().expect("schema init");
     db.create_client_token("tests", &hash_token(TEST_TOKEN), 60)
         .expect("seed token");
 
+    let locations = parse_locations(LOCATIONS_CSV).expect("locations fixture");
     AppState {
         db: Arc::new(db),
-        locations: Arc::new(parse_locations(LOCATIONS_CSV).expect("locations fixture")),
+        postal_towns: Arc::new(parse_postal_towns(POSTAL_CSV, &locations).expect("postal fixture")),
+        locations: Arc::new(locations),
         rate_limiter: Arc::new(RateLimiter::new()),
     }
 }
@@ -118,10 +122,12 @@ async fn search_postal_success() {
         .unwrap();
     let json: Value = serde_json::from_slice(&body).unwrap();
 
-    assert_eq!(json["normalized_query"], "M5V");
-    assert_eq!(json["results"].as_array().unwrap().len(), 1);
-    assert_eq!(json["results"][0]["postal_code"], "M5V");
-    assert_eq!(json["results"][0]["data_id"], "f-m5v");
+    assert_eq!(json["normalized_query"], "M5V2T6");
+    assert_eq!(json["results"].as_array().unwrap().len(), 2);
+    assert_eq!(json["results"][0]["city"], "Toronto");
+    assert_eq!(json["results"][0]["data_id"], "c-6167865");
+    assert!(json["results"][0].get("postal_code").is_none());
+    assert_eq!(json["results"][1]["postal_code"], "M5V");
     assert_eq!(json["results"][0]["source"], "geonames");
 }
 

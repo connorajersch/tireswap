@@ -22,7 +22,7 @@ The results page shows the stations used, the distance range, how many stations 
 
 ## What the site does
 
-- Search by city name or postal code (full code or first three characters).
+- Search by city name or postal code. A postal code brings up its town, or the closest listed towns if it is a small place. The first three characters are enough in cities; rural areas cover many towns, so the full code is more exact.
 - View the summer and winter dates on a tire that turns once per year. The tire keeps its position between pages.
 - Read "Why these dates" for the stations, years, and data behind a recommendation. For Quebec and B.C. the page also shows the provincial winter tire rule with a link to the government page.
 - Add either date to Google Calendar or download an .ics file.
@@ -31,7 +31,7 @@ The results page shows the stations used, the distance range, how many stations 
 ## Data sources
 
 - Weather observations: ECCC daily climate data, fetched with one request per station-year. The analysis window is the current year plus the five prior years, using about 950 active Canadian stations with at least five years of records.
-- Locations: [GeoNames](https://www.geonames.org/) (CC BY 4.0). `backend/data/locations.csv` has 1,636 cities and 1,651 postal code FSAs. `scripts/build_locations.py` regenerates it from the GeoNames downloads.
+- Locations: [GeoNames](https://www.geonames.org/) (CC BY 4.0). `backend/data/locations.csv` has 1,636 cities and 1,651 postal code FSAs. `scripts/build_locations.py` regenerates it from the GeoNames downloads. `backend/data/postal_towns.csv` maps postal codes to those cities (`scripts/build_postal_towns.py`).
 - Map tiles: [Natural Earth](https://www.naturalearthdata.com/) (public domain). `backend/data/map_tiles.csv` has 1,506 tiles. `scripts/build_map_tiles.mjs` regenerates it.
 
 ## Project layout
@@ -53,7 +53,7 @@ Component docs: [backend/README.md](backend/README.md), [backend/API.md](backend
 
 1. Compiles the Rust backend, which is used at build time only.
 2. Refreshes the SQLite climate database with `--update-db`. The database is cached between runs, so only new data is downloaded.
-3. Runs `--precompute frontend/public/data`, which analyzes all 3,287 locations and writes `locations.json`, `map.json`, and `r/<id>.json` (one file per location).
+3. Runs `--precompute frontend/public/data`, which analyzes all 3,287 locations and writes `locations.json`, `postal.json`, `map.json`, and `r/<id>.json` (one file per location).
 4. Builds the frontend with `VITE_DATA_MODE=static` and the base path reported by the Pages action (`/` on the `tireswap.app` custom domain). This also writes a page for each city of 25,000 people or more, a page per province, and `sitemap.xml`.
 5. Deploys `frontend/dist` to GitHub Pages.
 

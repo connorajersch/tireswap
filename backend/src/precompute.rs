@@ -6,6 +6,7 @@
 //! Output layout (written under `frontend/public/data` in CI):
 //! - `locations.json`  index the browser searches (cities, provinces, FSA codes, coordinates)
 //! - `r/<id>.json`     one `OptimalDatesResponse` per location, same JSON shape as the API
+//! - `postal.json`     towns for each postal code, loaded when someone types one
 //! - `map.json`        swap days for every hexagon tile on the Explore Canada map
 //!
 //! Everything is read-only at runtime: the browser fetches static files, so there is no
@@ -15,6 +16,7 @@ use crate::analyzer::{Analyzer, parse_date_to_day_of_year};
 use crate::api::OptimalDatesResponse;
 use crate::db::Database;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -23,6 +25,9 @@ use std::path::Path;
 /// Version 2 added `summer_day` and `winter_day`, so the map and the search box can use
 /// the swap dates without fetching one file per location.
 pub const INDEX_VERSION: u32 = 2;
+
+/// Version of the generated postal code schema; bump when the shape changes.
+pub const POSTAL_VERSION: u32 = 1;
 
 /// Version of the generated map schema; bump when the shape changes.
 pub const MAP_VERSION: u32 = 1;
@@ -52,6 +57,23 @@ pub struct LocationInput {
     pub lon: f64,
     #[serde(default)]
     pub population: u32,
+}
+
+/// Location ids for each postal code, best match first. Keys are the first three
+/// characters ("N0R") or, in rural areas, a full code ("N0R1B0").
+pub type PostalTowns = BTreeMap<String, Vec<String>>;
+
+#[derive(Debug, Deserialize)]
+struct PostalRow {
+    postal_code: String,
+    /// Separated by spaces.
+    location_ids: String,
+}
+
+#[derive(Debug, Serialize)]
+struct PostalFile {
+    version: u32,
+    codes: PostalTowns,
 }
 
 /// One entry of `locations.json`.
@@ -174,6 +196,57 @@ pub fn read_locations(path: &Path) -> Result<Vec<LocationInput>, String> {
     let contents = fs::read_to_string(path)
         .map_err(|e| format!("failed to read locations CSV {}: {e}", path.display()))?;
     parse_locations(&contents)
+}
+
+/// Parse the postal towns CSV; every id has to be one of `locations`.
+pub fn parse_postal_towns(
+    contents: &str,
+    locations: &[LocationInput],
+) -> Result<PostalTowns, String> {
+    let known: HashSet<&str> = locations.iter().map(|loc| loc.id.as_str()).collect();
+    let mut rdr = csv::Reader::from_reader(contents.as_bytes());
+    let mut codes = PostalTowns::new();
+    for (line, record) in rdr.deserialize::<PostalRow>().enumerate() {
+        let line = line + 2;
+        let row = record.map_err(|e| format!("postal towns CSV row {line}: {e}"))?;
+        let ids: Vec<String> = row.location_ids.split(' ').map(str::to_string).collect();
+        if let Some(id) = ids.iter().find(|id| !known.contains(id.as_str())) {
+            return Err(format!(
+                "postal towns CSV row {line}: unknown location id '{id}'"
+            ));
+        }
+        codes.insert(row.postal_code, ids);
+    }
+    if codes.is_empty() {
+        return Err("postal towns CSV contains no rows".to_string());
+    }
+    Ok(codes)
+}
+
+pub fn read_postal_towns(path: &Path, locations: &[LocationInput]) -> Result<PostalTowns, String> {
+    let contents = fs::read_to_string(path)
+        .map_err(|e| format!("failed to read postal towns CSV {}: {e}", path.display()))?;
+    parse_postal_towns(&contents, locations)
+}
+
+/// Write `postal.json`. Returns the number of postal codes written.
+pub fn run_postal(
+    postal_towns_path: &Path,
+    locations_path: &Path,
+    out_dir: &Path,
+) -> Result<usize, String> {
+    let codes = read_postal_towns(postal_towns_path, &read_locations(locations_path)?)?;
+    let written = codes.len();
+    let json = serde_json::to_string(&PostalFile {
+        version: POSTAL_VERSION,
+        codes,
+    })
+    .map_err(|e| format!("failed to serialize postal towns: {e}"))?;
+    fs::create_dir_all(out_dir)
+        .map_err(|e| format!("failed to create {}: {e}", out_dir.display()))?;
+    let path = out_dir.join("postal.json");
+    fs::write(&path, json).map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+    Ok(written)
 }
 
 /// Precompute a recommendation for every location and write the static data bundle.
@@ -504,6 +577,50 @@ mod tests {
         assert_eq!(map["tiles"], serde_json::json!([[100, 200, 114, 301]]));
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn parses_postal_towns_and_rejects_unknown_ids() {
+        let locations = parse_locations(SAMPLE_CSV).unwrap();
+        let codes = parse_postal_towns(
+            "postal_code,location_ids\nK1A,c-1 f-k1a\nK0A1A0,c-1\n",
+            &locations,
+        )
+        .unwrap();
+        assert_eq!(codes["K1A"], ["c-1", "f-k1a"]);
+        assert_eq!(codes["K0A1A0"], ["c-1"]);
+
+        assert!(
+            parse_postal_towns("postal_code,location_ids\nK1A,c-9\n", &locations)
+                .unwrap_err()
+                .contains("unknown location id 'c-9'")
+        );
+        assert!(parse_postal_towns("postal_code,location_ids\n", &locations).is_err());
+    }
+
+    /// The committed files have to agree, or the static build fails.
+    #[test]
+    fn committed_postal_towns_match_the_committed_locations() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
+        let locations = read_locations(&data.join("locations.csv")).unwrap();
+        let codes = read_postal_towns(&data.join("postal_towns.csv"), &locations).unwrap();
+        for loc in locations.iter().filter(|loc| !loc.postal_code.is_empty()) {
+            assert!(codes.contains_key(&loc.postal_code), "{}", loc.postal_code);
+        }
+
+        // Winter tire rules differ by province, so a code must not lead across a border.
+        // K1A is federal offices on both sides of the Ottawa River.
+        let province_of = |id: &str| {
+            let loc = locations.iter().find(|loc| loc.id == id).unwrap();
+            loc.province.as_str()
+        };
+        for (code, ids) in codes.iter().filter(|(code, _)| *code != "K1A") {
+            let first = province_of(&ids[0]);
+            assert!(ids.iter().all(|id| province_of(id) == first), "{code}");
+            if code.starts_with(['G', 'H', 'J']) {
+                assert_eq!(first, "QC", "{code}");
+            }
+        }
     }
 
     #[test]
