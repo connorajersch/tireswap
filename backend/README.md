@@ -196,7 +196,7 @@ cargo run -- --latitude 51.0447 --longitude=-114.0719
 
 ### Generating the Static Site Bundle
 
-The GitHub Pages build has no runtime backend. Instead, `--precompute` runs the analyzer once for every location in a CSV and writes static JSON files that the frontend fetches directly:
+The live site has no runtime backend. Instead, `--precompute` runs the analyzer once for every location in a CSV and writes static JSON files that the frontend fetches directly:
 
 ```bash
 cargo run --release -- \
@@ -219,7 +219,7 @@ Location ids are restricted to lowercase letters, digits and `-` because they be
 ```
 Options:
       --serve                        Run as API server
-      --precompute <DIR>             Generate the static GitHub Pages data bundle into DIR
+      --precompute <DIR>             Generate the static site data bundle into DIR
       --locations <PATH>             Locations CSV used by --precompute and /api/search [default: backend/data/locations.csv]
       --map-tiles <PATH>             Map tiles CSV used by --precompute [default: backend/data/map_tiles.csv]
       --port <PORT>                  Port to run the API server on [default: 3000]
@@ -240,7 +240,7 @@ Options:
 ### Options Details
 
 - **`--serve`**: Run the application as a REST API server
-- **`--precompute`**: Generate the static site bundle (location index plus one recommendation per location) into the given directory; used by the GitHub Pages build
+- **`--precompute`**: Generate the static site bundle (location index plus one recommendation per location) into the given directory; used by the site build
 - **`--locations`**: Locations CSV for `--precompute` and the API server's `/api/search` (default `backend/data/locations.csv`)
 - **`--map-tiles`**: Map tiles CSV for `--precompute` (default `backend/data/map_tiles.csv`)
 - **`--port`**: Specify the port for the API server (default: 3000)

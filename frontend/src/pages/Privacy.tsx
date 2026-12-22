@@ -42,38 +42,40 @@ const Privacy = () => {
             analytics data for six months on our current plan.
           </p>
           <p>
-            Our host, GitHub, may keep standard server logs, including IP addresses, for
-            security and abuse prevention under{" "}
+            Our host, Cloudflare, may keep standard server logs, including IP addresses,
+            for security and abuse prevention under{" "}
             <a
-              href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement"
+              href="https://www.cloudflare.com/privacypolicy/"
               target="_blank"
               rel="noopener noreferrer"
             >
-              GitHub&apos;s Privacy Statement
+              Cloudflare&apos;s Privacy Policy
             </a>
-            . Page addresses name your town, not the postal code you typed. In a few remote
-            areas without a listed town, they include its first three characters. Results
-            links made before December 22, 2026 may also include a postal code.
-            GitHub&apos;s server logs may record these addresses.
+            . Page addresses name your town, not the postal code you typed. In a few
+            remote areas without a listed town, they include its first three characters.
+            Results links made before December 22, 2026 may also include a postal code.
+            Cloudflare&apos;s server logs may record these addresses. Old links to
+            connorajersch.github.io go through GitHub, which may log them too.
           </p>
           <p>
-            Cloudflare provides DNS and email routing for tireswap.app and runs the Worker
-            at api.tireswap.app that handles email reminder signups. When you submit the
-            signup form, the Worker receives your email address, city, province, the
-            spring and/or fall swap dates you choose, whether you opted in to news and
-            offers, your consent confirmation, the signup source, the hidden anti-spam
-            field, and a Cloudflare Turnstile verification token that Cloudflare checks
-            for automated abuse. It also reads your IP address from the CF-Connecting-IP
-            request header. The Worker validates these fields, uses your IP address to
-            rate-limit repeated signups, and forwards your email address, city, province,
-            reminder dates, news and offers choice, and signup source to EmailOctopus. If
-            you use the update link from a reminder email, the Worker receives the signed
-            update token, your new city, province, and reminder dates, checks that the
-            token matches your email address, and forwards those fields to EmailOctopus.
-            The Worker does not store signup or update data in a database. It keeps IP
-            addresses only in memory, for a rate-limit window of about one minute.
-            Cloudflare may keep standard request logs, which can include your IP address,
-            browser user agent, and request time, for security and abuse prevention under{" "}
+            Cloudflare also provides DNS and email routing for tireswap.app and runs the
+            Worker at api.tireswap.app that handles email reminder signups. When you
+            submit the signup form, the Worker receives your email address, city,
+            province, the spring and/or fall swap dates you choose, whether you opted in
+            to news and offers, your consent confirmation, the signup source, the hidden
+            anti-spam field, and a Cloudflare Turnstile verification token that Cloudflare
+            checks for automated abuse. It also reads your IP address from the
+            CF-Connecting-IP request header. The Worker validates these fields, uses your
+            IP address to rate-limit repeated signups, and forwards your email address,
+            city, province, reminder dates, news and offers choice, and signup source to
+            EmailOctopus. If you use the update link from a reminder email, the Worker
+            receives the signed update token, your new city, province, and reminder dates,
+            checks that the token matches your email address, and forwards those fields to
+            EmailOctopus. The Worker does not store signup or update data in a database.
+            It keeps IP addresses only in memory, for a rate-limit window of about one
+            minute. Cloudflare may keep standard request logs, which can include your IP
+            address, browser user agent, and request time, for security and abuse
+            prevention under{" "}
             <a
               href="https://www.cloudflare.com/privacypolicy/"
               target="_blank"
@@ -189,9 +191,9 @@ const Privacy = () => {
             (Three Hearts Digital Ltd., UK) provides email delivery and stores contact
             lists with Amazon Web Services in the European Union, primarily Ireland;
             emails are sent from the EU. EmailOctopus acts as our processor under its data
-            processing terms. GitHub provides hosting. Cloudflare provides DNS and email
-            routing, and runs the Worker that receives email reminder signups. These
-            providers may process data outside Canada.
+            processing terms. Cloudflare provides hosting, DNS and email routing, and runs
+            the Worker that receives email reminder signups. These providers may process
+            data outside Canada.
           </p>
         </div>
 

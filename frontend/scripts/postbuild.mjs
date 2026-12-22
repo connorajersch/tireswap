@@ -1,6 +1,6 @@
 // Finishes the static site after `vite build`:
-// 1. Copies index.html to 404.html. GitHub Pages serves it for unknown paths, which lets
-//    react-router handle deep links such as /results on a hard refresh.
+// 1. Copies index.html to 404.html. The host serves it for unknown paths, where the app
+//    sends the visitor home. Real app routes are listed in public/_redirects.
 // 2. Writes the city and province pages plus sitemap.xml from public/data
 //    (see src/prerender.tsx). Skipped when the data bundle has not been generated.
 import {

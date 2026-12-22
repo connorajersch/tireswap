@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build backend/data/locations.csv from public GeoNames datasets.
 
-The static (GitHub Pages) build precomputes recommendations for every location
+The static site build precomputes recommendations for every location
 in this CSV, so the file is committed to the repository while the raw downloads
 are not.
 

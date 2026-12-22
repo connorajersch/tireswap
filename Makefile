@@ -17,13 +17,13 @@ debug:
 locations:
 	python3 scripts/build_locations.py
 
-# Precompute the static GitHub Pages data bundle from backend/tireswap.db
+# Precompute the static site data bundle from backend/tireswap.db
 static-data:
 	cargo run --release --manifest-path backend/Cargo.toml -- \
 		--db-path backend/tireswap.db \
 		--locations backend/data/locations.csv \
 		--precompute frontend/public/data
 
-# Build the static-mode frontend with the GitHub Pages project base path
+# Build the static site the way it is deployed
 static-build: static-data
-	cd frontend && npm ci && VITE_BASE_PATH=/tireswap/ npm run build
+	cd frontend && npm ci && VITE_DATA_MODE=static npm run build

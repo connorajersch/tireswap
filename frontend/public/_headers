@@ -1,0 +1,7 @@
+# One address per search and per subscriber. Search engines should list the city pages.
+# No long cache rule for /assets: it would also apply to 404s, so a browser that asks
+# for a new file in the middle of a deploy could keep the 404.
+/results*
+  X-Robots-Tag: noindex
+/update*
+  X-Robots-Tag: noindex

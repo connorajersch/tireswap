@@ -40,7 +40,7 @@ struct Args {
     #[arg(long)]
     serve: bool,
 
-    /// Generate the static GitHub Pages data bundle (index + precomputed results) into this directory
+    /// Generate the static site data bundle (index + precomputed results) into this directory
     #[arg(long, value_name = "DIR", conflicts_with_all = ["serve", "update_db", "create_token", "list_tokens", "revoke_token"])]
     precompute: Option<String>,
 
