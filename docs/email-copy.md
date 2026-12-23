@@ -41,7 +41,48 @@ hello@tireswap.app
 Unsubscribe: {{UnsubscribeURL}}
 ```
 
-## 2. Spring reminder
+## 2. Signup confirmed
+
+Sent once, right after someone confirms, so they can change their city or dates without waiting for the first reminder.
+
+Subject: Your TireSwap reminders are set
+
+Preheader: Here's what we saved, and how to change it.
+
+Body:
+
+```text
+Hi there,
+
+Your email is confirmed. We'll remind you about two weeks before each date below.
+
+City: {{City}}, {{Province}}
+{% if SpringDate is not empty %}Summer tires: around {{SpringDate|date("F j")}}{% endif %}
+{% if FallDate is not empty %}Winter tires: around {{FallDate|date("F j")}}{% endif %}
+
+If you move or want different dates, use this link any time:
+Update your reminder: https://tireswap.app/update#token={{UpdateToken}}
+
+The link is personal to you, so please don't forward it.
+
+TireSwap
+{{SenderInfo}}
+hello@tireswap.app
+You're receiving this because you asked for TireSwap reminders.
+Unsubscribe: {{UnsubscribeURL}}
+```
+
+Automation setup in EmailOctopus:
+
+1. Automations -> Create -> Start from scratch. Name it `Signup confirmed` and pick the TireSwap reminders list.
+2. Leave "Allow contacts to repeat" off, and turn open and click tracking off. Click tracking would send the personal update link through EmailOctopus's redirect.
+3. Trigger: Contact added, without imported contacts.
+4. Add one Send email step with no wait before it, using the copy above. Keep the `{% if %}` lines: they hide a season the subscriber did not choose.
+5. Start it, then sign up with a new address. Nothing but the double opt-in email should arrive before confirming, and this email should arrive after. Open its update link and check that the city and dates load.
+
+The free plan allows three automations, and this is the third. The trigger only covers people added after the automation starts, so existing subscribers do not receive this email.
+
+## 3. Spring reminder
 
 Subject: Your spring tire swap is about 2 weeks away
 
@@ -69,7 +110,7 @@ You're receiving this because you asked for TireSwap reminders.
 Unsubscribe: {{UnsubscribeURL}}
 ```
 
-## 3. Fall reminder
+## 4. Fall reminder
 
 Subject: Your fall tire swap is about 2 weeks away
 
@@ -117,8 +158,8 @@ Unsubscribe: {{UnsubscribeURL}}
 - The public `/subscribe` form stays non-mutating for existing contacts: EmailOctopus
   returns 409 and the Worker returns the same `confirmation_sent` response so the endpoint
   cannot be used to probe list membership or overwrite someone else's reminders. Existing
-  subscribers update through the signed link in their reminder email, which only changes
-  `City`, `Province`, `SpringDate`, and `FallDate` and never changes status.
+  subscribers update through the signed link in their signup confirmed or reminder email,
+  which only changes `City`, `Province`, `SpringDate`, and `FallDate` and never changes status.
 - The update link is deterministic per email and has no expiry so it still works whenever
   a subscriber opens an old reminder. Treat it as sensitive as an unsubscribe link; do
   not post it publicly. The `/update` page reads the token from the URL fragment and
@@ -127,8 +168,8 @@ Unsubscribe: {{UnsubscribeURL}}
 - EmailOctopus Pro's `{{ProfileURL}}` subscriber profile page is an alternative if you
   are on a Pro plan and make the City, Province, and date fields editable there. The
   signed update link above works without a Pro plan and is the default path.
-- Create two automations in EmailOctopus: one with the `SpringDate` anniversary trigger, one with the `FallDate` anniversary trigger. Both should fire 14 days before the date and repeat yearly.
-- Send only to confirmed subscribers. Pending contacts must not enter the reminder automations.
+- Besides the signup confirmed automation, create two reminder automations in EmailOctopus: one with the `SpringDate` anniversary trigger, one with the `FallDate` anniversary trigger. Both should fire 14 days before the date and repeat yearly.
+- Send only to confirmed subscribers. Pending contacts must not enter any automation.
 - Use a fresh email address for each confirmation test. EmailOctopus rate-limits repeated confirmation sends to the same address.
 - Leave sponsor or offer content out of reminder emails at launch. If you add it later, send only to the separate news and offers opt-in and label it clearly.
 - `{{SenderInfo}}` must contain the TireSwap mailing address. Do not replace it with a custom address in individual templates.
