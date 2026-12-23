@@ -8,7 +8,7 @@
 - Reply-to: hello@tireswap.app
 - Physical address for `{{SenderInfo}}`: TireSwap, 6-2160 Highway 7, Suite 627, Vaughan, ON L4K 1W6, Canada
 - Double opt-in: on
-- Custom fields: `SpringDate` (date), `FallDate` (date), `City` (text), `Province` (text), `SignupSource` (text), `UpdateToken` (text)
+- Custom fields: `SpringDate` (date), `FallDate` (date), `City` (text), `Province` (text), `SignupSource` (text), `NewsOffers` (text), `UpdateToken` (text)
 - Template merge tags: `{{City}}`, `{{Province}}`, `{{SpringDate}}`, `{{FallDate}}`, `{{ConfirmURL}}`, `{{UpdateToken}}`, `{{UnsubscribeURL}}`, `{{SenderInfo}}`
 
 EmailOctopus requires `{{SenderInfo}}` in every email. It pulls the mailing address from the account settings, so set that address once in EmailOctopus before sending a test.
@@ -43,42 +43,54 @@ Unsubscribe: {{UnsubscribeURL}}
 
 ## 2. Signup confirmed
 
-Sent once, right after someone confirms, so they can change their city or dates without waiting for the first reminder.
+Sent once, right after someone confirms, so they can check their city and dates, or change them, without waiting for the first reminder.
 
 Subject: Your TireSwap reminders are set
 
 Preheader: Here's what we saved, and how to change it.
 
-Body:
+Body, as three elements in the drag and drop editor. Use Code elements for the parts with merge tags: pasting those into a text block led to a syntax error in the preview.
+
+Text element:
 
 ```text
 Hi there,
 
-Your email is confirmed. Here's what we saved:
-
-City: {{City}}, {{Province}}
-Summer tires: {% if SpringDate is empty %}no reminder{% else %}around {{SpringDate|date("F j")}}{% endif %}
-Winter tires: {% if FallDate is empty %}no reminder{% else %}around {{FallDate|date("F j")}}{% endif %}
-
-We'll email you about two weeks before each date. If you move or want different dates, use this link any time:
-Update your reminder
-
-The link is personal to you, so please don't forward it.
-
-TireSwap
-{{SenderInfo}}
-hello@tireswap.app
-You're receiving this because you asked for TireSwap reminders.
-Unsubscribe: {{UnsubscribeURL}}
+Your email is confirmed. We'll remind you about two weeks before each date below.
 ```
+
+Code element:
+
+```html
+<div style="font-family: Arial, Helvetica, sans-serif; font-size: 16px; line-height: 20px; color: #555555; padding: 0 5px;">
+City: {{City}}, {{Province}}<br>
+Summer tires: {% if SpringDate is empty %}no reminder{% else %}around {{SpringDate|date("F j")}}{% endif %}<br>
+Winter tires: {% if FallDate is empty %}no reminder{% else %}around {{FallDate|date("F j")}}{% endif %}
+</div>
+```
+
+Code element:
+
+```html
+<div style="font-family: Arial, Helvetica, sans-serif; font-size: 16px; line-height: 20px; color: #555555; padding: 0 5px;">
+If you move or want different dates, use this link any time:<br>
+<a href="https://tireswap.app/update#token={{UpdateToken}}" style="color: #555555;">Update your reminder</a><br><br>
+The link is personal to you, so please don't forward it.<br><br>
+TireSwap<br>
+<a href="mailto:hello@tireswap.app" style="color: #555555;">hello@tireswap.app</a>
+</div>
+```
+
+Footer: `{{SenderInfo}}`, an unsubscribe link to `{{UnsubscribeURL}}`, and on the free plan the `{{RewardsURL}}` link.
 
 Automation setup in EmailOctopus:
 
-1. Automations -> Create -> Start from scratch. Name it `Signup confirmed` and pick the TireSwap reminders list.
-2. Leave "Allow contacts to repeat" off, and turn open and click tracking off. Click tracking would send the personal update link through EmailOctopus's redirect.
-3. Trigger: Contact added, without imported contacts.
-4. Add one Send email step with no wait before it, using the copy above. Paste it as plain text (Ctrl+Shift+V). Make "Update your reminder" a link to `https://tireswap.app/update#token={{UpdateToken}}`, with the merge tag inside the link address. Keep each `{% if %}` line on one line: a season the subscriber did not choose is blank, and without the check a blank date can print as today. If the editor rejects the conditions, use `{{SpringDate|default("no reminder")}}` and `{{FallDate|default("no reminder")}}`, which show dates as 2027-04-25.
-5. Start it, then sign up with a new address. Nothing but the double opt-in email should arrive before confirming, and this email should arrive after. Sign up for one season only, so you also see "no reminder" for the other. Open the update link and check that the city and dates load.
+1. In the list's Fields tab, check that `City`, `Province`, `SpringDate`, `FallDate` and `UpdateToken` exist with exactly these merge tags. The `/update` page also needs both `City` and `Province` to recognize the saved city.
+2. Automations -> Create -> Start from scratch. Name it `Signup confirmed` and pick the TireSwap reminders list.
+3. Leave "Allow contacts to repeat" off, and turn open and click tracking off. Click tracking would send the personal update link through EmailOctopus's redirect.
+4. Trigger: Contact added, without imported contacts.
+5. Add one Send email step with no wait before it, using the copy above. Keep the `{% if %}` checks: a season the subscriber did not choose is blank, and a blank date can print as today.
+6. Preview it as a real contact, then start the automation and sign up with a new address for one season only. Nothing but the double opt-in email should arrive before confirming, and this email should arrive after. Open the update link and check that the city and date load.
 
 The free plan allows three automations, and this is the third. The trigger only covers people added after the automation starts, so existing subscribers do not receive this email.
 
