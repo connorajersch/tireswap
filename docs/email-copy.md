@@ -47,21 +47,17 @@ Sent once, right after someone confirms, so they can change their city or dates 
 
 Subject: Your TireSwap reminders are set
 
-Preheader: Here's what we saved, and how to change it.
+Preheader: How to change your city or dates any time.
 
 Body:
 
 ```text
 Hi there,
 
-Your email is confirmed. We'll remind you about two weeks before each date below.
+Your email is confirmed. We'll remind you about two weeks before each tire swap you chose for {{City}}.
 
-City: {{City}}, {{Province}}
-{% if SpringDate is not empty %}Summer tires: around {{SpringDate|date("F j")}}{% endif %}
-{% if FallDate is not empty %}Winter tires: around {{FallDate|date("F j")}}{% endif %}
-
-If you move or want different dates, use this link any time:
-Update your reminder: https://tireswap.app/update#token={{UpdateToken}}
+To see your dates, or change them or your city, use this link any time:
+Update your reminder
 
 The link is personal to you, so please don't forward it.
 
@@ -77,7 +73,7 @@ Automation setup in EmailOctopus:
 1. Automations -> Create -> Start from scratch. Name it `Signup confirmed` and pick the TireSwap reminders list.
 2. Leave "Allow contacts to repeat" off, and turn open and click tracking off. Click tracking would send the personal update link through EmailOctopus's redirect.
 3. Trigger: Contact added, without imported contacts.
-4. Add one Send email step with no wait before it, using the copy above. Keep the `{% if %}` lines: they hide a season the subscriber did not choose.
+4. Add one Send email step with no wait before it, using the copy above. Paste it as plain text (Ctrl+Shift+V). Make "Update your reminder" a link to `https://tireswap.app/update#token={{UpdateToken}}`, with the merge tag inside the link address. The dates are left out on purpose: a season the subscriber did not choose is blank, and a blank date can print as today.
 5. Start it, then sign up with a new address. Nothing but the double opt-in email should arrive before confirming, and this email should arrive after. Open its update link and check that the city and dates load.
 
 The free plan allows three automations, and this is the third. The trigger only covers people added after the automation starts, so existing subscribers do not receive this email.

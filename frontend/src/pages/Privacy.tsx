@@ -164,13 +164,13 @@ const Privacy = () => {
           <p>
             We rely on your express consent to send reminder emails. We confirm your
             address by email before adding you to the reminder list. Once you confirm, we
-            send one email with the city and dates we saved. That email and every reminder
-            include an unsubscribe link and a link to update your city and reminder dates.
-            You can withdraw consent at any time by using that link or contacting us. If
-            you opt in to news and offers, you can withdraw that consent separately by
-            contacting us; the unsubscribe link in any reminder email also stops all
-            messages, including news and offers. When you unsubscribe, we mark your
-            contact record as unsubscribed and stop sending you reminder emails. The
+            send one email with your city and how to change it. That email and every
+            reminder include an unsubscribe link and a link to update your city and
+            reminder dates. You can withdraw consent at any time by using that link or
+            contacting us. If you opt in to news and offers, you can withdraw that consent
+            separately by contacting us; the unsubscribe link in any reminder email also
+            stops all messages, including news and offers. When you unsubscribe, we mark
+            your contact record as unsubscribed and stop sending you reminder emails. The
             update link only changes your reminder fields and will not reactivate an
             unsubscribed contact. Submitting the public signup form with an address that
             is already on the list does not change that subscriber&apos;s city, dates, or
