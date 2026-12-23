@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes } from "react-router-dom";
 import { dataMode } from "./api/client";
 import AppLayout from "./layout/AppLayout";
+import Business from "./pages/Business";
 import Home from "./pages/Home";
 import Privacy from "./pages/Privacy";
 import Province from "./pages/Province";
@@ -13,6 +14,7 @@ const App = () => {
       <Route element={<AppLayout />}>
         <Route path="/" element={<Home />} />
         <Route path="/results" element={<Results />} />
+        <Route path="/business" element={<Business />} />
         <Route path="/privacy" element={<Privacy />} />
         <Route path="/update" element={<Update />} />
         {/* The map lives in AppLayout so it can slide in and out over the tire. */}

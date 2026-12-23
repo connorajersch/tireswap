@@ -45,11 +45,16 @@ const result: OptimalDatesResponse = {
 
 describe("prerendered pages", () => {
   const pages = buildPages([windsor], () => result);
-  const [home, city] = pages;
+  const [home, business, city] = pages;
   const html = renderPage(TEMPLATE, city!);
 
   it("writes the homepage, a city page and its province page", () => {
-    expect(pages.map((page) => page.path)).toEqual(["/", "/on/windsor/", "/on/"]);
+    expect(pages.map((page) => page.path)).toEqual([
+      "/",
+      "/business/",
+      "/on/windsor/",
+      "/on/",
+    ]);
   });
 
   it("puts the headline, search box and city links in the homepage HTML", () => {
@@ -68,6 +73,17 @@ describe("prerendered pages", () => {
     expect(html).toContain('<div id="root"><');
     expect(homeHtml).not.toContain('id="city-data"');
     expect(homeHtml).not.toContain("style=");
+  });
+
+  it("puts the business page's own title and text in its HTML", () => {
+    const businessHtml = renderPage(TEMPLATE, business!);
+    expect(businessHtml).toContain("<title>Sponsor Your City | TireSwap</title>");
+    expect(businessHtml).toContain(
+      '<link rel="canonical" href="https://tireswap.app/business/"/>',
+    );
+    expect(businessHtml).toContain("<h1>Sponsor your city</h1>");
+    expect(businessHtml).toContain("mailto:business@tireswap.app");
+    expect(businessHtml).not.toContain("style=");
   });
 
   it("puts the city, its dates and its address in the HTML", () => {
@@ -117,6 +133,7 @@ describe("prerendered pages", () => {
   it("lists every page in the sitemap", () => {
     expect(renderSitemap(pages).match(/<loc>[^<]*/g)).toEqual([
       "<loc>https://tireswap.app/",
+      "<loc>https://tireswap.app/business/",
       "<loc>https://tireswap.app/on/windsor/",
       "<loc>https://tireswap.app/on/",
     ]);

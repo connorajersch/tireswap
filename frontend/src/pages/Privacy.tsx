@@ -20,14 +20,15 @@ const Privacy = () => {
           <h2>What we collect</h2>
           <p>
             We use Umami Cloud to count pageviews and actions such as opening the reminder
-            panel, downloading calendar dates, or signing up for email reminders. The
-            events we send contain an event name, a city identifier (for example,
-            c-6167865), province, whether the search was by city or postal code, and
-            details about the action, such as the calendar export method, which reminder
-            seasons you selected, or the signup response state. Pageviews include the page
-            address, which names the city on city pages (for example, /on/windsor/). We do
-            not send your postal code, precise location, search query, email address, or
-            account details.
+            panel, downloading calendar dates, signing up for email reminders, or seeing
+            or clicking the sponsor spot on a city&apos;s results. The events we send
+            contain an event name, a city name or identifier (for example, c-6167865),
+            province, the name of the city&apos;s sponsor if it has one, whether the
+            search was by city or postal code, and details about the action, such as the
+            calendar export method, which reminder seasons you selected, or the signup
+            response state. Pageviews include the page address, which names the city on
+            city pages (for example, /on/windsor/). We do not send your postal code,
+            precise location, search query, email address, or account details.
           </p>
           <p>
             Search runs in your browser against a bundled location list, so your search
@@ -145,9 +146,16 @@ const Privacy = () => {
           <p>
             We use aggregate counts to see which cities and pages are used and to improve
             TireSwap. We use reminder information to send the emails you asked for and
-            manage your subscription. If you opted in separately, we may also use your
-            email to send occasional TireSwap news and offers. We do not sell or rent
-            personal information.
+            manage your subscription. If a business sponsors or asks about sponsoring a
+            city, we share that city&apos;s total counts with it, such as how many times
+            the sponsor spot was seen and clicked. We never share records of individual
+            visits. If you opted in separately, we may also use your email to send
+            occasional TireSwap news and offers. We do not sell or rent personal
+            information.
+          </p>
+          <p>
+            Sponsor links open the sponsor&apos;s own website, where its privacy policy
+            applies.
           </p>
         </div>
 

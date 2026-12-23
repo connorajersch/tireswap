@@ -2,7 +2,7 @@
 // 1. Copies the empty index.html to 404.html and app.html. The host serves 404.html for
 //    unknown paths, where the app sends the visitor home, and app.html for the app
 //    routes listed in public/_redirects.
-// 2. Writes the homepage, city and province pages plus sitemap.xml from public/data
+// 2. Writes the homepage, business, city and province pages plus sitemap.xml from public/data
 //    (see src/prerender.tsx), and adds link preview tags to app.html. Skipped when the
 //    data bundle has not been generated.
 import {

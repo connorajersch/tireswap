@@ -3,6 +3,7 @@ import { Navigate } from "react-router-dom";
 import { type OptimalDatesResponse, getOptimalDates } from "../api/client";
 import { errorMessage } from "../api/errors";
 import Reminders from "../components/Reminders";
+import SponsorSpot from "../components/SponsorSpot";
 import WhyTheseDates from "../components/WhyTheseDates";
 import { trackEvent } from "../lib/analytics";
 import { swapHeading } from "../lib/cityPages";
@@ -276,6 +277,8 @@ const Results = () => {
             onClose={() => setReminding(false)}
           />
         )}
+        {/* Until the place is looked up, its label can be coordinates. */}
+        {data && provinceOf(place) && <SponsorSpot city={place.label} />}
         <div className="swap-actions">
           {load.status === "error" ? (
             <button
