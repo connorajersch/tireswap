@@ -1,7 +1,7 @@
 // This file never runs in the browser, so fast refresh does not apply.
 /* eslint-disable react-refresh/only-export-components */
 /**
- * Build-time only: renders the homepage, city and province pages to HTML so search
+ * Build-time only: renders the homepage, business, city and province pages to HTML so search
  * engines (and anyone waiting on JavaScript) get real content. scripts/postbuild.mjs
  * bundles this for Node and writes the files. The homepage is the whole app, which React hydrates in the
  * browser. The other pages are simplified, and the app replaces their markup.
@@ -13,9 +13,11 @@ import App from "./App";
 import { toSearchLocation } from "./api/staticClient";
 import type { IndexEntry, OptimalDatesResponse } from "./api/types";
 import AppFooter from "./components/AppFooter";
+import BusinessInfo from "./components/BusinessInfo";
 import ProvinceCities from "./components/ProvinceCities";
 import WhyTheseDates from "./components/WhyTheseDates";
 import {
+  BUSINESS_TITLE,
   HOME_TITLE,
   SITE_ORIGIN,
   cityPath,
@@ -70,6 +72,18 @@ const homePage: Page = {
   body: <App />,
 };
 
+const businessPage: Page = {
+  path: "/business/",
+  title: BUSINESS_TITLE,
+  description:
+    "Put your tire shop next to your city's tire swap dates on TireSwap. One sponsor per city, with a report of views and clicks.",
+  body: (
+    <Shell className="page-landing page-business">
+      <BusinessInfo />
+    </Shell>
+  ),
+};
+
 const cityPage = (
   entries: IndexEntry[],
   entry: IndexEntry,
@@ -117,7 +131,7 @@ export const buildPages = (
   entries: IndexEntry[],
   readResult: (id: string) => OptimalDatesResponse,
 ): Page[] => {
-  const pages: Page[] = [homePage];
+  const pages: Page[] = [homePage, businessPage];
   const seen = new Map<string, string>();
   const provinces = new Set<string>();
 

@@ -64,6 +64,7 @@ const AppLayout = () => {
   const page = pageFor(pathname);
   const privacy = pathname === "/privacy";
   const update = pathname === "/update";
+  const business = /^\/business\/?$/.test(pathname);
   const province = pathKind(pathname) === "province";
   // React Router uses this key until the first navigation inside the app.
   const firstLoad = key === "default";
@@ -83,7 +84,7 @@ const AppLayout = () => {
   return (
     <ShellContext.Provider value={shell}>
       <div
-        className={`app page-${page}${privacy ? " page-privacy" : ""}${update ? " page-update" : ""}${province ? " page-province" : ""}${firstLoad ? " is-first-load" : ""}`}
+        className={`app page-${page}${privacy ? " page-privacy" : ""}${update ? " page-update" : ""}${province ? " page-province" : ""}${business ? " page-business" : ""}${firstLoad ? " is-first-load" : ""}`}
       >
         <div className="stage">
           <WheelCanvas wheel={wheel} />
@@ -103,7 +104,9 @@ const AppLayout = () => {
             <NavLink
               to={place ? resultsPath(place) : "/"}
               className={
-                page === "explore" || privacy || update || province ? "" : "is-current"
+                page === "explore" || privacy || update || province || business
+                  ? ""
+                  : "is-current"
               }
               end
             >

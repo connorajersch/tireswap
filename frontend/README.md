@@ -42,23 +42,42 @@ The tracker uses `data-exclude-search="true"` so query strings never reach analy
 
 Events:
 
-| Event             | Properties                      | When                                     |
-| ----------------- | ------------------------------- | ---------------------------------------- |
-| `results_view`    | `city_id`, `province`, `kind`   | A city result loads successfully         |
-| `reminder_open`   | `city_id`, `province`           | The Remind me panel opens                |
-| `calendar_export` | `city_id`, `province`, `method` | Google Calendar click or `.ics` download |
-| `why_dates_open`  | `city_id`, `province`           | The methodology section opens            |
+| Event             | Properties                      | When                                       |
+| ----------------- | ------------------------------- | ------------------------------------------ |
+| `results_view`    | `city_id`, `province`, `kind`   | A city result loads successfully           |
+| `reminder_open`   | `city_id`, `province`           | The Remind me panel opens                  |
+| `calendar_export` | `city_id`, `province`, `method` | Google Calendar click or `.ics` download   |
+| `why_dates_open`  | `city_id`, `province`           | The methodology section opens              |
+| `sponsor_view`    | `spot`                          | The sponsor spot was on screen (see below) |
+| `sponsor_click`   | `spot`                          | The sponsor spot is clicked                |
 
-Never send postal codes, coordinates, raw search queries, `location` labels, emails, IP addresses, or user identifiers. Sponsor reports use aggregate counts only.
+Never send postal codes, coordinates, raw search queries, the `location` URL parameter, emails, IP addresses, or user identifiers. Sponsor reports use aggregate counts only.
 
-The public policy lives at `/privacy` and is linked from the sitewide footer, with an additional link in the Explore panel. Update it before adding email reminders, accounts, sponsor click tracking, or any new analytics event.
+The public policy lives at `/privacy` and is linked from the sitewide footer, with an additional link in the Explore panel. Update it before adding accounts or any new analytics event.
+
+## City sponsors
+
+Every city's results have a sponsor spot above the buttons (`src/components/SponsorSpot.tsx`). It shows the city's sponsor, or an invitation that links to `/business/`. Views and clicks are counted either way.
+
+To add a sponsor, add an entry to `SPONSORS` in `src/lib/sponsors.ts` and merge it. It appears on its `from` date and goes back to the invitation after its `until` date, with no second deploy. The tests check the city name, link, dates and overlaps.
+
+To see views per city, open the site in Umami, choose the dates, then **Events**, **Properties**, `sponsor_view`, `spot`. Each row is a city and its count:
+
+- `Windsor, ON (open)`: views while the city had no sponsor
+- `Windsor, ON (Joe's Tire)`: views while Joe's Tire sponsored it
+
+`sponsor_click` works the same way.
+
+- A view counts once per page open, after at least half of the spot has been on screen for one second. If the window is too short to show it, it counts only once the visitor scrolls to it.
+- City and sponsor share one property because Umami bills every property as another event, and the free plan includes 100,000 a month.
+- The free plan keeps six months of data, so export each season's numbers when it ends.
 
 ## City pages
 
 `/results` has one address per search, so `public/_headers` marks it `noindex` and search engines skip it. Cities with at least 25,000 people (197 of them) get a real page instead, such as `/on/windsor/`, plus one page per province that lists them.
 
 - `src/lib/cityPages.ts` decides which cities qualify (`CITY_PAGE_MIN_POPULATION`) and what their addresses are. The app and the build both use it.
-- After `vite build`, `scripts/postbuild.mjs` runs `src/prerender.tsx` to write the homepage, city and province HTML files and `sitemap.xml`. It skips this step when `public/data/` is missing.
+- After `vite build`, `scripts/postbuild.mjs` runs `src/prerender.tsx` to write the homepage, business, city and province HTML files and `sitemap.xml`. It skips this step when `public/data/` is missing.
 - Each city page carries its own data as JSON, so the app starts without fetching anything. The app replaces the prerendered markup of city and province pages once it loads.
 - The homepage is prerendered from the full app and hydrated, so its first render must not depend on `window`, the date or anything else only the browser knows.
 
@@ -71,6 +90,7 @@ The public policy lives at `/privacy` and is linked from the sitewide footer, wi
 | `/on/windsor/`                   | The same page for a larger city, with its own address |
 | `/on/`                           | Every city page in a province, with dates             |
 | `/explore?region=on&data_id=...` | Explore Canada map (static mode only)                 |
+| `/business/`                     | For businesses: how to sponsor a city                 |
 | `/privacy`                       | Privacy policy and analytics disclosure               |
 
 - The tire is one canvas owned by `src/lib/wheel.ts` (`WheelEngine`). `AppLayout` creates it once and it stays mounted on every route, so it keeps its position and momentum. Pages talk to it through `useShell()` and `useWheelState()` in `src/lib/wheelContext.ts`.

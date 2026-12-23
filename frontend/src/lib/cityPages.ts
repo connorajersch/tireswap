@@ -143,6 +143,9 @@ export const provinceCities = (
 /** Homepage title, in the prerendered HTML and in the app. */
 export const HOME_TITLE = "When to Change Your Winter Tires in Canada | TireSwap";
 
+/** For businesses page title, in the prerendered HTML and in the app. */
+export const BUSINESS_TITLE = "Sponsor Your City | TireSwap";
+
 /** Page heading, also used as the document title. `where` is "Windsor, ON" or "Ontario". */
 export const swapHeading = (where: string): string =>
   `When to swap winter tires in ${where}`;
