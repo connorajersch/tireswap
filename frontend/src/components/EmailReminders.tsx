@@ -206,7 +206,7 @@ const EmailReminders = ({
       const state = data?.state;
       setResult({
         kind: "sent",
-        message: `If ${email.trim()} isn't subscribed yet, we sent a confirmation link to it. If you already get TireSwap reminders, your city and dates were left unchanged. Use the "Update your reminder" link in your latest reminder email to change them.`,
+        message: `If ${email.trim()} isn't subscribed yet, we sent a confirmation link to it. If you already get TireSwap reminders, your city and dates were left unchanged. Use the "Update your reminder" link in your latest TireSwap email to change them.`,
       });
 
       trackEvent("email_reminder_submit", {
@@ -307,8 +307,8 @@ const EmailReminders = ({
             disabled={submitting}
           />
           <span>
-            Email me these reminders. I understand I&apos;ll get at most two emails a year
-            and can unsubscribe at any time. See the{" "}
+            Email me these reminders. I understand I&apos;ll get at most two reminders a
+            year and can unsubscribe at any time. See the{" "}
             <a href="/privacy" target="_blank" rel="noopener noreferrer">
               privacy policy
             </a>

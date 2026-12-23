@@ -1,6 +1,6 @@
 # TireSwap reminders Worker
 
-Cloudflare Worker that accepts email reminder signups from `tireswap.app` and creates pending contacts in EmailOctopus. EmailOctopus sends the double opt-in confirmation; only confirmed contacts receive the reminder automations. Requests are protected by Cloudflare Turnstile and a Workers rate limiting binding.
+Cloudflare Worker that accepts email reminder signups from `tireswap.app` and creates pending contacts in EmailOctopus. EmailOctopus sends the double opt-in confirmation; only confirmed contacts receive the signup confirmed email and the reminder automations. Requests are protected by Cloudflare Turnstile and a Workers rate limiting binding.
 
 ## Setup
 
@@ -64,7 +64,7 @@ Cloudflare Worker that accepts email reminder signups from `tireswap.app` and cr
 
 5. Add a text custom field named `UpdateToken` (merge tag `UpdateToken`) to the TireSwap
    reminders list in EmailOctopus before deploying. New signups store a signed update
-   token in it, and reminder templates link to
+   token in it, and the signup confirmed and reminder templates link to
    `https://tireswap.app/update#token={{UpdateToken}}`. For contacts created before this
    field existed, backfill tokens once:
 
@@ -196,7 +196,7 @@ Responses:
   `email_service_unavailable` (502).
 
 Existing subscribers who want to change their reminder city or dates use the signed
-update link included in reminder emails (`https://tireswap.app/update#token=...`, backed
+update link included in the signup confirmed email and every reminder (`https://tireswap.app/update#token=...`, backed
 by the `UpdateToken` contact field). The link puts the token in the URL fragment so it is
 not sent to servers or analytics, and the `/update` page reads it from `location.hash`,
 then removes the fragment with `history.replaceState`. Tokens are

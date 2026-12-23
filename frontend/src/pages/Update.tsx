@@ -36,7 +36,7 @@ const linkErrorMessage = (error?: string): string => {
   if (error === "rate_limited") {
     return "Too many attempts. Please wait a few minutes and try again.";
   }
-  return "This update link isn't valid. Open the link from your latest TireSwap reminder email, or contact hello@tireswap.app for help.";
+  return "This update link isn't valid. Open the link from your latest TireSwap email, or contact hello@tireswap.app for help.";
 };
 
 const Update = () => {
